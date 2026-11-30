@@ -9,6 +9,7 @@ gc.collect()
 DEFAULT_BAUDRATE = 1152000
 SUPPORTED_BAUDRATES = (115200, 1152000)
 HANDSHAKE_INTERVAL_MS = 1000
+RESULT_STALE_TIMEOUT_MS = 500
 
 
 def _validate_baudrate(baudrate):
@@ -41,6 +42,7 @@ class SmartCameraK230:
         self.rx_buffer = bytearray()
         self._timer_busy = False
         self._last_handshake_ms = time.ticks_ms()
+        self._last_result_ms = None
 
         time.sleep(0.01)
         self.wait_for_ai_init()
@@ -170,7 +172,8 @@ class SmartCameraK230:
             _print_i18n('模式相同,无需切换', 'Mode unchanged; no switch needed')
             time.sleep_ms(0.1)
             return
-        elif(cur_state==DEFAULT_MODE):
+        self._last_result_ms = None
+        if(cur_state==DEFAULT_MODE):
             for i in range(5):
                 AI_Uart_CMD(self.uart,DEFAULT_MODE,0x01)
                 time.sleep_ms(100) 
@@ -227,11 +230,13 @@ class SmartCameraK230:
     def classify_kmodel_init(self, param={"kmodel_path":'/data/xxx.kmodel', "labels":["0","1","2"], "confidence_threshold":0.3, "nms_threshold":0.45, "max_boxes_num":50}):
         self.classify_model = ClassifyMODEL(self.uart, param)
         self.classify_model.results = []
+        self._last_result_ms = None
         self.mode = CLASSIFY_MODEL_MODE
     
     def detect_kmodel_init(self, param={"kmodel_path":'/data/xxx.kmodel', "labels":["0","1","2"], "confidence_threshold":0.3, "nms_threshold":0.45, "max_boxes_num":50}):
         self.detect_kmodel = DetectMODEL(self.uart, param)
         self.detect_kmodel.results = []
+        self._last_result_ms = None
         self.mode = DETECT_MODEL_MODE
     
     def linear_regression_fast_init(self, threshold=(0,100)):
@@ -266,6 +271,135 @@ class SmartCameraK230:
             AI_Uart_CMD(self.uart, 0x01, 0xFF)
             self._last_handshake_ms = now_ms
 
+    def _clear_stale_model_results(self):
+        """当前模式串口断流后，清空各模式对象中缓存的旧结果。"""
+        if self._last_result_ms is None:
+            return
+        now_ms = time.ticks_ms()
+        if time.ticks_diff(now_ms, self._last_result_ms) < RESULT_STALE_TIMEOUT_MS:
+            return
+
+        yolo = getattr(self, "yolo_detect", None)
+        if yolo is not None:
+            yolo.id, yolo.max_score, yolo.objnum = None, 0, 0
+            yolo.category_name = None
+
+        face = getattr(self, "face_detect", None)
+        if face is not None:
+            face.face_num = None
+            face.coord_list = []
+
+        hand = getattr(self, "hand_detect", None)
+        if hand is not None:
+            hand.flag = False
+            hand.hand_num = 0
+            hand.coord_list = []
+
+        hand_class = getattr(self, "hand_keypoint_class", None)
+        if hand_class is not None:
+            hand_class.gesture_id, hand_class.gesture_str = None, None
+
+        dynamic_gesture = getattr(self, "dynamic_gesture", None)
+        if dynamic_gesture is not None:
+            dynamic_gesture.gesture_id, dynamic_gesture.gesture_str = None, None
+
+        person = getattr(self, "person_detect", None)
+        if person is not None:
+            person.flag = False
+            person.person_num = 0
+            person.coord_list = []
+
+        person_keypoints = getattr(self, "person_keypoint_detect", None)
+        if person_keypoints is not None:
+            person_keypoints.keypoints = []
+
+        person_keypoints_plus = getattr(self, "person_keypoint_detect_plus", None)
+        if person_keypoints_plus is not None:
+            person_keypoints_plus.id = None
+            person_keypoints_plus.keypoints = []
+
+        face_living = getattr(self, "face_living_body", None)
+        if face_living is not None:
+            face_living.mouth_blink_counter = [0, 0]
+
+        face_expression = getattr(self, "face_expression", None)
+        if face_expression is not None:
+            face_expression.expression = None
+            face_expression.expression_str = None
+
+        fall = getattr(self, "fall", None)
+        if fall is not None:
+            fall.id = None
+
+        face_recognition = getattr(self, "fcr", None)
+        if face_recognition is not None:
+            face_recognition.id, face_recognition.score = None, None
+
+        color_count = getattr(self, "color_obj_count", None)
+        if color_count is not None:
+            color_count.color_count = None
+
+        lab_color_count = getattr(self, "lab_color_count", None)
+        if lab_color_count is not None:
+            lab_color_count.flag = False
+            lab_color_count.color_count = None
+
+        qrcode = getattr(self, "qrcode", None)
+        if qrcode is not None:
+            qrcode.info = None
+
+        lpr = getattr(self, "lpr", None)
+        if lpr is not None:
+            lpr.lpr_str = None
+
+        barcode = getattr(self, "bar_code", None)
+        if barcode is not None:
+            barcode.type, barcode.info = None, None
+
+        linear = getattr(self, "linear_regression_fast", None)
+        if linear is not None:
+            linear.line = {
+                "x1": None, "y1": None, "x2": None, "y2": None,
+                "length": None, "magnitude": None, "theta": None, "rho": None
+            }
+
+        linear_v3 = getattr(self, "linear_regression_fast_v3", None)
+        if linear_v3 is not None:
+            linear_v3.data = {
+                "cx": None, "cy": None, "angle": None,
+                "is_int": False, "is_zebra": False
+            }
+
+        classify_model = getattr(self, "classify_model", None)
+        if classify_model is not None:
+            classify_model.result = {"id": None, "score": 0, "results": []}
+            classify_model.results = []
+            classify_model.id = None
+            classify_model.score = 0
+            classify_model.num = 0
+
+        detect_model = getattr(self, "detect_kmodel", None)
+        if detect_model is not None:
+            detect_model.result = {"id": None, "score": 0, "num": 0, "results": []}
+            detect_model.results = []
+            detect_model.id = None
+            detect_model.score = 0
+            detect_model.num = 0
+
+        amr = getattr(self, "amr", None)
+        if amr is not None:
+            amr.res = {"F": "none", "AGL": 0, "SW": [], "GL": [], "RL": [], "UT": []}
+
+        apriltag = getattr(self, "apriltag", None)
+        if apriltag is not None:
+            apriltag.data = {
+                "family": None, "id": None, "rect": [],
+                "rotation": None, "cx": None, "cy": None
+            }
+            apriltag.tag_family, apriltag.tag_id = None, None
+
+        self._last_result_ms = None
+
     def uart_thread(self):
         gc.collect()
         CMD = None
@@ -277,7 +411,14 @@ class SmartCameraK230:
                 # print(CMD)
                 # print('=====CMD=====')
                 if(CMD==None or len(CMD)==0):
+                    self._clear_stale_model_results()
                     return
+
+                # 只用当前模式的结果帧刷新有效时间；握手应答不能掩盖业务数据断流。
+                if (len(CMD) >= 5 and CMD[2] in (0x01, 0x02) and
+                        CMD[3] == self.mode and CMD[4] == 0x01):
+                    self._last_result_ms = time.ticks_ms()
+                self._clear_stale_model_results()
 
                 if(self.mode==DEFAULT_MODE):
                     pass

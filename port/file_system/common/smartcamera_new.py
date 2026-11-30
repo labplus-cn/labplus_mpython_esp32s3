@@ -6,6 +6,11 @@ import _thread
 from machine import Timer
 gc.collect()
 
+MODE_EXIT_RETRIES = 180       # 180 x 100 ms ~= 18 seconds
+AI_RESET_RETRIES = 180        # 180 x 100 ms ~= 18 seconds
+AI_HANDSHAKE_RETRIES = 360    # 360 x 150 ms ~= 54 seconds
+MODE_INIT_ACK_RETRIES = 1080  # 1080 x 50 ms ~= 54 seconds
+
 class _CameraUART:
     """Serialize every write to the physical camera UART."""
     def __init__(self, uart, guard):
@@ -163,7 +168,7 @@ class SmartCamera:
                 gc.collect()
                 time.sleep_ms(100)
                 num += 1
-                if num > 100:
+                if num > AI_RESET_RETRIES:
                     print('错误:通信超时，请检查接线情况及掌控拓展电源是否打开！')
                     print('Error: Communication timeout, please check the wiring and control whether the expansion power is turned on!')
                     self.last_error = "camera reset timed out"
@@ -188,7 +193,7 @@ class SmartCamera:
                 time.sleep_ms(100)
                 gc.collect()
                 num += 1
-                if num > 200:
+                if num > AI_HANDSHAKE_RETRIES:
                     print('错误:通信超时，请检查接线情况及掌控拓展电源是否打开！')
                     print('Error: Communication timeout, please check the wiring and control whether the expansion power is turned on!')
                     break
@@ -512,7 +517,7 @@ class SmartCamera:
         self.connected = False
 
     def _request_mode_exit(self, mode):
-        for _ in range(100):
+        for _ in range(MODE_EXIT_RETRIES):
             time.sleep_ms(50)
             gc.collect()
             AI_Uart_CMD(self.uart, 0x01, 0x01, 0xFE, [mode])
@@ -547,7 +552,7 @@ class SmartCamera:
         remote_error = None
         # UART ordering ensures this query is processed after the init command.
         AI_Uart_CMD(self.uart, 0x01, 0x01, 0xFC, [mode, nonce])
-        for _ in range(600):
+        for _ in range(MODE_INIT_ACK_RETRIES):
             packet = self._read_uart_packet(control=True)
             while packet is not None:
                 detail = self._device_error_text(packet, mode, nonce)
