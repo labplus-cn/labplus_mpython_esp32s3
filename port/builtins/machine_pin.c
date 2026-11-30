@@ -454,12 +454,14 @@ static const mp_rom_map_elem_t machine_pin_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_P16), MP_ROM_INT(GPIO_NUM_47) },   
     { MP_ROM_QSTR(MP_QSTR_P19), MP_ROM_INT(GPIO_NUM_43) },
     { MP_ROM_QSTR(MP_QSTR_P20), MP_ROM_INT(GPIO_NUM_44) },   
+    #if !CONFIG_LABPLUS_Z20_BOARD
     { MP_ROM_QSTR(MP_QSTR_P23), MP_ROM_INT(GPIO_NUM_9) },
     { MP_ROM_QSTR(MP_QSTR_P24), MP_ROM_INT(GPIO_NUM_10) },   
     { MP_ROM_QSTR(MP_QSTR_P25), MP_ROM_INT(GPIO_NUM_11) },
     { MP_ROM_QSTR(MP_QSTR_P26), MP_ROM_INT(GPIO_NUM_12) },   
     { MP_ROM_QSTR(MP_QSTR_P27), MP_ROM_INT(GPIO_NUM_13) },
     { MP_ROM_QSTR(MP_QSTR_P28), MP_ROM_INT(GPIO_NUM_14) },
+    #endif
     #endif
     #endif
 };

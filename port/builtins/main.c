@@ -158,7 +158,11 @@ soft_reset:
     esp_board_manager_init();
     dev_display_lcd_handles_t *disp_handle;
     esp_board_manager_get_device_handle("display_lcd", (void **)&disp_handle);
-#if defined(MPYTHON_LANGUAGE_EN)
+#if CONFIG_LABPLUS_Z20_BOARD
+    // The inherited boot logo is 320x172; never read it as a 320x240 image.
+    memset(disp_handle->lcd_buf, 0, 320 * 240 * sizeof(uint16_t));
+    lcd_draw_image(disp_handle, 0, 0, 320, 240, disp_handle->lcd_buf);
+#elif defined(MPYTHON_LANGUAGE_EN)
     memcpy(disp_handle->lcd_buf, MPYTHON_EN_LOGO, sizeof(MPYTHON_EN_LOGO));
     lcd_draw_image(disp_handle, 0, 0, 320, 172, disp_handle->lcd_buf);
 #else
