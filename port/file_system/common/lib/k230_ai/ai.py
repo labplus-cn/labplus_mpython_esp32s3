@@ -65,7 +65,11 @@ class DetectMODEL(object):
         self.id = None
         self.score = 0
         self.num = 0
-        self.result = {"id": None, "score": 0, "num": 0}
+        self.coordinates = []
+        self.result = {
+            "id": None, "score": 0, "num": 0,
+            "coordinates": [], "results": []
+        }
         self.lock = False
         parameter = str(param)
         AI_Uart_CMD_String(uart=self.uart, cmd=self.CommandList[0], cmd_type=self.CommandList[1], str_buf=parameter)

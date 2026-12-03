@@ -1042,7 +1042,7 @@ def RTCdate(flag):
    rtc = RTC()
    dt = rtc.datetime()
    date_str = "%04d-%02d-%02d" % (dt[0],dt[1],dt[2])
-   time_str = _localized_text("{}时:{}分:{}秒", "{}Hour:{}Minute:{}Second").format(dt[4],dt[5],dt[6])
+   time_str = _localized_text("{}时:{}分:{}秒", "{}:{}:{}").format(dt[4],dt[5],dt[6])
    if flag == 0:
        return date_str
    else:

@@ -207,12 +207,13 @@ class SmartCamera:
                         if packet[4] == 0x00:
                             AI_Uart_CMD(self.uart, 0x01, 0x01, 0x01)
                         elif packet[4] == 0x01:
-                            print('==AI摄像头通信成功==')
-                            print('==AI camera communication successful==')
                             time.sleep_ms(50)
                             self._clear_uart_input()
+                            self._check_mode_init_protocol()
                             self.connected = True
                             self.last_error = None
+                            print('==AI摄像头通信成功==')
+                            print('==AI camera communication successful==')
                             return True
                     packet = self._read_uart_packet(control=True)
             self.last_error = "camera handshake timed out"
@@ -545,10 +546,29 @@ class SmartCamera:
         method, args = self._prepare_mode_init(mode, choice)
         return self._switch_to_initializer(mode, method, args)
 
-    def _wait_mode_init(self, mode):
-        # A missing reply is an error, including when running old camera firmware.
+    def _next_mode_nonce(self):
         nonce = (getattr(self, '_mode_query_nonce', 0) % 255) + 1
         self._mode_query_nonce = nonce
+        return nonce
+
+    def _check_mode_init_protocol(self):
+        # A matching reply for reserved mode 0 proves support even when older
+        # compatible firmware returns status 0 because mode 0 was never loaded.
+        nonce = self._next_mode_nonce()
+        for _ in range(3):
+            AI_Uart_CMD(self.uart, 0x01, 0x01, 0xFC, [0, nonce])
+            for _ in range(20):
+                packet = self._read_uart_packet(control=True)
+                if (packet is not None and packet[2] == 0x01 and packet[3] == 0x01
+                        and packet[4] == 0xFD and packet[5] == 0
+                        and packet[6] in (0, 1) and packet[7] == nonce):
+                    return
+                time.sleep_ms(50)
+        raise RuntimeError("K210 mode confirmation protocol did not reply; "
+                           "check the connection and use matching Owl 3.1 or Gansu v1 firmware")
+
+    def _wait_mode_init(self, mode):
+        nonce = self._next_mode_nonce()
         remote_error = None
         # UART ordering ensures this query is processed after the init command.
         AI_Uart_CMD(self.uart, 0x01, 0x01, 0xFC, [mode, nonce])

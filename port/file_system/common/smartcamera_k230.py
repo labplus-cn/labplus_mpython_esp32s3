@@ -21,6 +21,19 @@ def _validate_baudrate(baudrate):
     return baudrate
 
 
+def _normalize_detect_kmodel_result(data):
+    """统一目标检测坐标键名；兼容摄像头旧版大写 Coordinates。"""
+    data["coordinates"] = data.get("coordinates", data.get("Coordinates", []))
+    data.pop("Coordinates", None)
+    results = data.get("results") or []
+    for result in results:
+        if "coordinates" not in result:
+            result["coordinates"] = result.get("Coordinates", data["coordinates"])
+        result.pop("Coordinates", None)
+    data["results"] = results
+    return data
+
+
 class SmartCameraK230:
     def __init__(self, tx=Pin.P1, rx=Pin.P0, baudrate=DEFAULT_BAUDRATE):
         self._tx_pin = tx
@@ -235,6 +248,7 @@ class SmartCameraK230:
     
     def detect_kmodel_init(self, param={"kmodel_path":'/data/xxx.kmodel', "labels":["0","1","2"], "confidence_threshold":0.3, "nms_threshold":0.45, "max_boxes_num":50}):
         self.detect_kmodel = DetectMODEL(self.uart, param)
+        self.detect_kmodel.coordinates = []
         self.detect_kmodel.results = []
         self._last_result_ms = None
         self.mode = DETECT_MODEL_MODE
@@ -380,7 +394,11 @@ class SmartCameraK230:
 
         detect_model = getattr(self, "detect_kmodel", None)
         if detect_model is not None:
-            detect_model.result = {"id": None, "score": 0, "num": 0, "results": []}
+            detect_model.result = {
+                "id": None, "score": 0, "num": 0,
+                "coordinates": [], "results": []
+            }
+            detect_model.coordinates = []
             detect_model.results = []
             detect_model.id = None
             detect_model.score = 0
@@ -687,20 +705,30 @@ class SmartCameraK230:
                     if(len(CMD)>0):
                         if(CMD[2]==0x01 and CMD[3]==DETECT_MODEL_MODE and CMD[4]==0x01 and CMD[5]==0xff):
                             self.detect_kmodel.lock = True
-                            self.detect_kmodel.result = {"id": None, "score": 0, "num": 0, "results": []}
+                            self.detect_kmodel.result = {
+                                "id": None, "score": 0, "num": 0,
+                                "coordinates": [], "results": []
+                            }
+                            self.detect_kmodel.coordinates = []
                             self.detect_kmodel.results = []
                             self.detect_kmodel.id,self.detect_kmodel.score,self.detect_kmodel.num = None,0,0
                         elif(CMD[2]==0x02 and CMD[3]==DETECT_MODEL_MODE and CMD[4]==0x01):
                             self.detect_kmodel.lock = True
                             b = bytes(CMD[22:-1])  
                             data = json.loads(b.decode('UTF-8','ignore'))
+                            data = _normalize_detect_kmodel_result(data)
                             self.detect_kmodel.result = data
+                            self.detect_kmodel.coordinates = data.get('coordinates', [])
                             self.detect_kmodel.results = data.get('results', [])
                             self.detect_kmodel.id = data.get('id', None)
                             self.detect_kmodel.score = data.get('score', 0)
                             self.detect_kmodel.num = data.get('num', 0)
                     else:
-                        self.detect_kmodel.result = {"id": None, "score": 0, "num": 0, "results": []}
+                        self.detect_kmodel.result = {
+                            "id": None, "score": 0, "num": 0,
+                            "coordinates": [], "results": []
+                        }
+                        self.detect_kmodel.coordinates = []
                         self.detect_kmodel.results = []
                         self.detect_kmodel.id,self.detect_kmodel.score,self.detect_kmodel.num = None,0,0
                 elif(self.mode==APS_MODE and self.amr!=None):

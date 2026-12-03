@@ -26,6 +26,11 @@ def load_camera():
             namespace[node.targets[0].id] = ast.literal_eval(node.value)
     tree = ast.parse(DRIVER.read_text(encoding="utf-8"))
     camera_type = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SmartCamera")
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name.endswith("_RETRIES"):
+                namespace[name] = ast.literal_eval(node.value)
     helpers = [node for node in tree.body
                if (isinstance(node, ast.ClassDef) and node.name == "_ModeUART")
                or (isinstance(node, ast.FunctionDef) and node.name == "_control_operation")]

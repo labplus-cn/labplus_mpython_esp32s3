@@ -110,7 +110,7 @@ class RTCDateLanguageTests(unittest.TestCase):
                         rtcdate = namespace["RTCdate"]
                         self.assertEqual(rtcdate(0), "2026-08-17")
                         if is_english is True:
-                            self.assertEqual(rtcdate(1), "9Hour:7Minute:5Second")
+                            self.assertEqual(rtcdate(1), "9:7:5")
                         else:
                             self.assertEqual(rtcdate(1), "9时:7分:5秒")
 
