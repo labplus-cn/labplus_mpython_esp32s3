@@ -1,30 +1,4 @@
 dependencies:
-  esp32-camera:
-    dependencies: []
-    source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/port/usercmodule/esp-who/esp-who/components/esp32-camera
-      type: local
-    version: 2.0.15
-  esp_lcd_jd9853:
-    dependencies: []
-    source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/port/components/esp_lcd_jd9853
-      type: local
-    version: 2.0.2
-  espressif/button:
-    component_hash: 30a3f495c3862d505ce6e41adbbd218b2750e9723ab2151feff00e9fe685b326
-    dependencies:
-    - name: espressif/cmake_utilities
-      registry_url: https://components.espressif.com
-      require: private
-      version: 0.*
-    - name: idf
-      require: private
-      version: '>=4.0'
-    source:
-      registry_url: https://components.espressif.com
-      type: service
-    version: 3.5.0
   espressif/cmake_utilities:
     component_hash: 351350613ceafba240b761b4ea991e0f231ac7a9f59a9ee901f751bddc0bb18f
     dependencies:
@@ -73,30 +47,20 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 2.1.5
-  espressif/esp32_s3_eye_noglib:
-    component_hash: 5d5feae65316856500d90f264abc7bbd3b1e31a1621f89e459adb5314baae523
+  espressif/esp32-camera:
+    component_hash: 0f387314ef24dcb2b2290333c8efeb3377d5916b862efdab7d4609c7b36bb7d3
     dependencies:
+    - name: espressif/esp_jpeg
+      registry_url: https://components.espressif.com
+      require: public
+      version: ^1.3.1
     - name: idf
       require: private
-      version: '>=4.4.5'
-    - name: espressif/button
-      registry_url: https://components.espressif.com
-      require: public
-      version: '>=2.5,<4.0'
-    - name: espressif/esp32-camera
-      registry_url: https://components.espressif.com
-      require: public
-      version: ^2.0.2
-    - name: espressif/esp_codec_dev
-      registry_url: https://components.espressif.com
-      require: public
-      version: ^1
+      version: '>=5.1'
     source:
       registry_url: https://components.espressif.com/
       type: service
-    targets:
-    - esp32s3
-    version: 3.0.4
+    version: 2.2.0
   espressif/esp_audio_codec:
     component_hash: 04c2f0d5eca207cdfabd3aafc50ef4bca53532115ddf7689e5cfabd00eb88b02
     dependencies:
@@ -117,19 +81,19 @@ dependencies:
   espressif/esp_audio_render:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/packages/esp_audio_render
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/packages/esp_audio_render
       type: local
     version: 0.7.2~1
   espressif/esp_audio_simple_player:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/packages/esp_audio_simple_player
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/packages/esp_audio_simple_player
       type: local
     version: 0.9.5~1
   espressif/esp_board_manager:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/packages/esp_board_manager
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/packages/esp_board_manager
       type: local
     version: 0.5.3
   espressif/esp_cam_sensor:
@@ -160,7 +124,7 @@ dependencies:
   espressif/esp_capture:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/packages/esp_capture
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/packages/esp_capture
       type: local
     version: 0.7.8~1
   espressif/esp_codec_dev:
@@ -174,7 +138,7 @@ dependencies:
       type: service
     version: 1.5.4
   espressif/esp_h264:
-    component_hash: 5ccc09adefccabade1530b9dd106d07c3c96e991dc35b5516063165ef60c5646
+    component_hash: 6cbda8cbf318aa041c5fc0f5b01f690857f7fdfd9796fa35f51826190ab6d993
     dependencies:
     - name: idf
       require: private
@@ -186,7 +150,7 @@ dependencies:
     - esp32s3
     - esp32s31
     - esp32p4
-    version: 1.3.6
+    version: 1.5.1
   espressif/esp_image_effects:
     component_hash: a35037db02862d3cef6f72c25f422ae62da6e6c88219ce03c9ea24e0315ceaaa
     dependencies:
@@ -197,6 +161,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.0.1
+  espressif/esp_jpeg:
+    component_hash: 47d19eac5f76fac06798c04f4d2579c7ab26fd33280ed10f43d8895175376bdf
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.3.2
   espressif/esp_muxer:
     component_hash: 0e3f27c1ec96035c846b9ccc262190045e93b721defe13060d0e4ab712d98852
     dependencies:
@@ -227,7 +201,7 @@ dependencies:
     - esp32h4
     version: 1.0.2
   espressif/esp_sccb_intf:
-    component_hash: c071b189e49f40940722aea01a5489f873385cc39cd5b14012341135b85d1a9d
+    component_hash: 1723d4276b4fc5351e86ab3a11e947110995cd5605f095b44e6926feb737dd59
     dependencies:
     - name: idf
       require: private
@@ -235,7 +209,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 0.0.8
+    version: 1.1.0
   espressif/esp_video:
     component_hash: 2239aed49fa4eb1efdf3b0c2b95b05c03fc8b363c101bc2cd70f5e3bcd3c7cc4
     dependencies:
@@ -314,49 +288,49 @@ dependencies:
   espressif/gmf_ai_audio:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/elements/gmf_ai_audio
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/elements/gmf_ai_audio
       type: local
     version: 0.7.4~1
   espressif/gmf_app_utils:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/packages/gmf_app_utils
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/packages/gmf_app_utils
       type: local
     version: 0.7.8~1
   espressif/gmf_audio:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/elements/gmf_audio
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/elements/gmf_audio
       type: local
     version: 0.7.2
   espressif/gmf_core:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/gmf_core
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/gmf_core
       type: local
     version: 0.7.9
   espressif/gmf_io:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/elements/gmf_io
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/elements/gmf_io
       type: local
     version: 0.7.6
   espressif/gmf_loader:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/packages/gmf_loader
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/packages/gmf_loader
       type: local
     version: 0.7.3~1
   espressif/gmf_misc:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/elements/gmf_misc
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/elements/gmf_misc
       type: local
     version: 0.7.0
   espressif/gmf_video:
     dependencies: []
     source:
-      path: /mnt/g/labplus-project/labplus_mpython_esp32s3/esp-gmf/elements/gmf_video
+      path: /home/jiang/share/labplus_mpython/labplus_mpython_esp32s3/esp-gmf/elements/gmf_video
       type: local
     version: 0.7.1
   espressif/mdns:
@@ -421,12 +395,34 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.20.4
+  k0i05/esp_mmc56x3:
+    component_hash: 4ac9a9fa3d95c49b085d4286ae77d954a5ab43a4a55117916d08ccd59dd207ad
+    dependencies:
+    - name: idf
+      require: private
+      version: '>5.3.0'
+    - name: k0i05/esp_type_utils
+      registry_url: https://components.espressif.com
+      require: private
+      version: '>=0.0.1'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.2.7
+  k0i05/esp_type_utils:
+    component_hash: 95d8ec40268e045f7e264d8035f451e53844b4a2f6d5f112ece6645c5effd639
+    dependencies:
+    - name: idf
+      require: private
+      version: '>5.3.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.2.7
 direct_dependencies:
-- compenents/esp_lcd_jd9853
 - espressif/cmake_utilities
 - espressif/esp-sr
 - espressif/esp32-camera
-- espressif/esp32_s3_eye_noglib
 - espressif/esp_audio_codec
 - espressif/esp_audio_effects
 - espressif/esp_audio_render
@@ -451,6 +447,7 @@ direct_dependencies:
 - espressif/tinyusb
 - idf
 - joltwallet/littlefs
-manifest_hash: 3365bbdb08a80ee57a3b22706d1b50c7e320a6132809dcaceb20618bf3509efc
+- k0i05/esp_mmc56x3
+manifest_hash: b4ed4eaea47202414009fb1f57a4ca3b870812744a48ee1d9b66d1e1984d1ff0
 target: esp32s3
 version: 2.0.0

@@ -8,12 +8,11 @@ MicroPython 板型使用独立的 `CONFIG_LABPLUS_Z20_BOARD`；Board Manager 使
 | --- | --- |
 | I²C | SDA GPIO44、SCL GPIO43 |
 | ST7789 LCD | SDA GPIO9、SCK GPIO10、DC GPIO11、CS GPIO12、背光 GPIO13、复位 GPIO14 |
-| ES8311 I²S | DOUT GPIO38、MCLK GPIO39、DIN GPIO40、BCK GPIO41、LRCK GPIO42 |
+| ES8311 I²S | DOUT GPIO39、MCLK GPIO38、DIN GPIO40、BCK GPIO41、LRCK GPIO42（DOUT 和 MCLK 与图纸相反，已在实板试听确认） |
 | 按键 A / B | GPIO0 / GPIO46 |
 | 蜂鸣器输入 | GPIO21（经电容耦合，非功放使能） |
 
-ES8311 的 I²C 地址暂按器件默认的 0x30（组件使用的 8 位地址）配置；屏幕方向、色序和音频需在实际硬件上验证。板上没有 RGB 灯、LTR-308ALS 和六个字母触摸键；GPIO9–14 专供 LCD。P10/GPIO6 是扩展接口，不再作为模拟声音传感器。
-当 I²C 上的 QMI8658 未响应时，系统仍可启动；访问运动传感器功能时会报错。
+ES8311 的实测 I²C 地址为 7 位 0x19，组件配置使用 8 位地址 0x32。板上没有 RGB 灯、LTR-308ALS 和六个字母触摸键；GPIO9–14 专供 LCD。P10/GPIO6 是扩展接口，不再作为模拟声音传感器。六轴传感器为 SC7U22，磁力计为 MMC5603。
 
 本项目的 Board Manager 生成代码为所有板卡共用；切换板卡前，从 `port` 目录串行执行（此命令会重建 `components/gen_bmgr_codes`，并可能备份、移除项目根目录的 `sdkconfig`）：
 

@@ -24,3 +24,6 @@ include(${CMAKE_CURRENT_LIST_DIR}/audio/micropython.cmake)
 
 # add xiaozhi AI voice module
 include(${CMAKE_CURRENT_LIST_DIR}/xiaozhi/micropython.cmake)
+if(CONFIG_LABPLUS_Z20_BOARD)
+    include(${CMAKE_CURRENT_LIST_DIR}/z20_sensors/micropython.cmake)
+endif()

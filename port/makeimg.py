@@ -158,6 +158,8 @@ offset_voice_data = 0
 max_size_voice_data = 0
 offset_sr = 0
 max_size_sr = 0
+offset_face_anim = 0
+max_size_face_anim = 0
 
 # partition table
 # Name,       Type, SubType,   Offset,    Size,      Flags
@@ -192,14 +194,22 @@ for part in partition_table:
     elif part.name == "model":
         offset_sr = part.offset
         max_size_sr = part.size
+    elif part.name == "face_anim":
+        offset_face_anim = part.offset
+        max_size_face_anim = part.size
 
 # Define the input files, their location and maximum size.
 files_in = [
     ("bootloader", offset_bootloader, max_size_bootloader, arg_bootloader_bin),
     ("partitions", offset_partitions, max_size_partitions, arg_partitions_bin),
     ("application", offset_application, max_size_application, arg_application_bin),
-    ("vfs", offset_vfs, max_size_vfs, arg_vfs_bin),
 ]
+if offset_face_anim:
+    face_anim_bin = port_dir / "examples" / "tft_display" / "z20_animations_black565.bin"
+    if not face_anim_bin.is_file():
+        sys.exit("Missing face_anim image: " + str(face_anim_bin))
+    files_in.append(("face_anim", offset_face_anim, max_size_face_anim, face_anim_bin))
+files_in.append(("vfs", offset_vfs, max_size_vfs, arg_vfs_bin))
 if arg_language != "en" and offset_voice_data > 0:
     files_in.append(("voice_data", offset_voice_data, max_size_voice_data, arg_voice_data_bin))
 files_in.extend([

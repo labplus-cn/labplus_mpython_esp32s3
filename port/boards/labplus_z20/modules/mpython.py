@@ -10,7 +10,7 @@
 # ledong_pro 202411
 # v2.0 modified by zhaohuijiang for mpython V3 20250301
 
-from machine import I2C, PWM, Pin, ADC, TouchPad
+from machine import I2C, PWM, Pin, ADC
 import esp, math, time, network
 import ustruct
 import time
@@ -444,14 +444,21 @@ class _MissingMotionSensor:
     def __getattr__(self, name):
         raise OSError("QMI8658 motion sensor not detected on I2C")
 
-try:
-    motion = MOTION()
-    accelerometer = motion.Accelerometer()
-    gyroscope = motion.Gyroscope()
-except OSError:
-    motion = None
-    accelerometer = gyroscope = _MissingMotionSensor()
-    print("QMI8658 motion sensor not detected")
+import z20_sensors as _z20_sensors
+
+class _Z20AxisSensor:
+    def __init__(self, index):
+        self.index = index
+    def get_x(self):
+        return _z20_sensors.motion()[self.index][0]
+    def get_y(self):
+        return _z20_sensors.motion()[self.index][1]
+    def get_z(self):
+        return _z20_sensors.motion()[self.index][2]
+
+motion = None
+accelerometer = _Z20AxisSensor(0)
+gyroscope = _Z20AxisSensor(1)
 
 class Magnetic(object):
     """ MMC5983MA driver """
@@ -804,11 +811,24 @@ class Magnetic(object):
         else:
             raise Exception("i2c read/write error!")  
 
-# Magnetic
-if 48 in i2c.scan():
-    magnetic = Magnetic()
-else:
-    print("Magnetic sensor not found.")
+class _Z20Magnetic(Magnetic):
+    # Preserve the existing calibration and axis conventions without resetting
+    # the sensor behind the Board Manager driver's back.
+    def __init__(self):
+        self.chip = 2
+        self.product_ID = 16
+        self.raw_x = self.raw_y = self.raw_z = 524288.0
+        self.cali_offset_x = self.cali_offset_y = self.cali_offset_z = 0.0
+        self.peeling_x = self.peeling_y = self.peeling_z = 0.0
+        self.is_peeling = 0
+
+    def _get_raw(self):
+        x, y, z = _z20_sensors.magnetic()  # microtesla
+        self.raw_x = 524288 + x * 160
+        self.raw_y = 524288 + y * 160
+        self.raw_z = 524288 + z * 160
+
+magnetic = _Z20Magnetic()
 
 class PinMode(object):
     IN = 1
@@ -959,57 +979,6 @@ class Button:
 
 button_a = Button(0)
 button_b = Button(46)
-
-class Touch:
-    def __init__(self, pin):
-        self.__touch_pad = TouchPad(pin)
-        self.__touch_pad.config(30000)
-        self.__touch_pad.irq(self.__irq_handler)
-        self.event_pressed = None
-        self.event_released = None
-        self.__pressed_count = 0
-        self.__was_pressed = False
-        self.__value = 0
-
-    def __irq_handler(self, value):
-        # when pressed
-        # print("%d" % value)
-        if value == 1:
-            if self.event_pressed is not None:
-                self.event_pressed(value)
-            self.__was_pressed = True
-            self.__value = 1
-            if (self.__pressed_count < 100):
-                self.__pressed_count = self.__pressed_count + 1
-        # when released
-        else:
-            self.__value = 0
-            if self.event_released is not None:
-                self.event_released(value)
-            
-    def config(self, threshold):
-        self.__touch_pad.config(threshold)
-
-    def is_pressed(self):
-        if self.__value:
-            return True
-        else:
-            return False
-
-    def was_pressed(self):
-        r = self.__was_pressed
-        self.__was_pressed = False
-        return r
-
-    def get_presses(self):
-        r = self.__pressed_count
-        self.__pressed_count = 0
-        return r
-
-    def read(self):
-        return self.__touch_pad.read()
-    
-# touchpad
 
 from gui import *
 

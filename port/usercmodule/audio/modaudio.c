@@ -64,13 +64,35 @@ static const char *detect_format_from_filename(const char *filename)
 
 /* ------------------- 播放器 ------------------- */
 esp_asp_handle_t  player_handle = NULL;
+static volatile uint32_t output_bytes;
+static volatile uint32_t output_nonzero;
+static volatile uint32_t output_errors;
+static volatile int output_last_error;
 
 static int out_data_callback(uint8_t *data, int data_size, void *ctx)
 {
     esp_codec_dev_handle_t dev = (esp_codec_dev_handle_t)ctx;
-    esp_codec_dev_write(dev, data, data_size);
-    return 0;
+    uint32_t nonzero = 0;
+    for (int i = 0; i < data_size; ++i) nonzero += data[i] != 0;
+    int ret = esp_codec_dev_write(dev, data, data_size);
+    output_bytes += data_size;
+    output_nonzero += nonzero;
+    if (ret != ESP_CODEC_DEV_OK) {
+        ++output_errors;
+        output_last_error = ret;
+        ESP_LOGE(TAG, "Codec output write failed: %d", ret);
+    }
+    return ret;
 }
+
+static mp_obj_t audio_output_stats(void)
+{
+    mp_obj_t values[] = {mp_obj_new_int_from_uint(output_bytes),
+        mp_obj_new_int_from_uint(output_nonzero), mp_obj_new_int_from_uint(output_errors),
+        mp_obj_new_int(output_last_error)};
+    return mp_obj_new_tuple(4, values);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(audio_output_stats_obj, audio_output_stats);
 
 static int in_data_callback(uint8_t *data, int data_size, void *ctx)
 {
@@ -589,6 +611,7 @@ static const mp_rom_map_elem_t audio_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_pause),         MP_ROM_PTR(&audio_pause_obj) },
     { MP_ROM_QSTR(MP_QSTR_set_volume),    MP_ROM_PTR(&audio_volume_obj) },
     { MP_ROM_QSTR(MP_QSTR_player_status), MP_ROM_PTR(&audio_get_status_obj) },
+    { MP_ROM_QSTR(MP_QSTR_output_stats),  MP_ROM_PTR(&audio_output_stats_obj) },
 
     { MP_ROM_QSTR(MP_QSTR_recorder_init),   MP_ROM_PTR(&audio_recorder_init_obj) },
     { MP_ROM_QSTR(MP_QSTR_recorder_deinit), MP_ROM_PTR(&audio_recorder_deinit_obj) },

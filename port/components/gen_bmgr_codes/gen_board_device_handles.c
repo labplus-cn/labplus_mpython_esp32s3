@@ -11,12 +11,29 @@
 #include <stddef.h>
 #include "esp_board_device.h"
 #include "dev_audio_codec.h"
+#include "dev_custom.h"
 #include "dev_display_lcd.h"
 
 // Device handle array
 esp_board_device_handle_t g_esp_board_device_handles[] = {
     {
         .next = &g_esp_board_device_handles[1],
+        .name = "motion_sc7u22",
+        .type = "custom",
+        .device_handle = NULL,
+        .init = dev_custom_init,
+        .deinit = dev_custom_deinit
+    },
+    {
+        .next = &g_esp_board_device_handles[2],
+        .name = "magnetic_mmc5603",
+        .type = "custom",
+        .device_handle = NULL,
+        .init = dev_custom_init,
+        .deinit = dev_custom_deinit
+    },
+    {
+        .next = &g_esp_board_device_handles[3],
         .name = "audio_dac",
         .type = "audio_codec",
         .device_handle = NULL,
@@ -24,7 +41,7 @@ esp_board_device_handle_t g_esp_board_device_handles[] = {
         .deinit = dev_audio_codec_deinit
     },
     {
-        .next = &g_esp_board_device_handles[2],
+        .next = &g_esp_board_device_handles[4],
         .name = "audio_adc",
         .type = "audio_codec",
         .device_handle = NULL,

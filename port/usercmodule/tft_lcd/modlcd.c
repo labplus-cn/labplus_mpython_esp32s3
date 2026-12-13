@@ -1,6 +1,7 @@
 #include "common/tusb_types.h"
 #include "esp_heap_caps.h"
 #include "py/nlr.h"
+#include "py/mperrno.h"
 #include "py/runtime.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
@@ -47,6 +48,100 @@ static mp_obj_t mp_lcd_show(mp_obj_t buf_obj)
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(mp_lcd_show_obj, mp_lcd_show);
 
+// Update one rectangle from a full-screen, native-endian RGB565 framebuffer.
+// The shared DMA buffer is only reused after the previous transfer finishes.
+static mp_obj_t mp_lcd_show_rect(size_t n_args, const mp_obj_t *args)
+{
+    (void)n_args;
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
+    mp_int_t x = mp_obj_get_int(args[1]);
+    mp_int_t y = mp_obj_get_int(args[2]);
+    mp_int_t width = mp_obj_get_int(args[3]);
+    mp_int_t height = mp_obj_get_int(args[4]);
+    dev_display_lcd_handles_t *handle = NULL;
+    dev_display_lcd_config_t *cfg = NULL;
+    esp_board_manager_get_device_handle("display_lcd", (void **)&handle);
+    if (!handle || esp_board_device_get_config_by_handle(handle, (void **)&cfg) != ESP_OK || !cfg) {
+        mp_raise_ValueError(MP_ERROR_TEXT("LCD not initialized"));
+    }
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        x >= cfg->lcd_width || y >= cfg->lcd_height ||
+        width > cfg->lcd_width - x || height > cfg->lcd_height - y ||
+        bufinfo.len < (size_t)cfg->lcd_width * cfg->lcd_height * 2) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid LCD rectangle or framebuffer"));
+    }
+
+    if (xSemaphoreTake(handle->dma_finish_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        mp_raise_OSError(MP_ETIMEDOUT);
+    }
+    const uint8_t *src = (const uint8_t *)bufinfo.buf;
+    uint8_t *dst = (uint8_t *)handle->lcd_buf;
+    for (mp_int_t row = 0; row < height; ++row) {
+        size_t offset = ((size_t)(y + row) * cfg->lcd_width + x) * 2;
+        for (mp_int_t col = 0; col < width; ++col) {
+            *dst++ = src[offset + 1];
+            *dst++ = src[offset];
+            offset += 2;
+        }
+    }
+    esp_err_t ret = esp_lcd_panel_draw_bitmap(handle->panel_handle, x, y,
+                                              x + width, y + height, handle->lcd_buf);
+    if (ret != ESP_OK) {
+        xSemaphoreGive(handle->dma_finish_sem);
+        mp_raise_OSError(MP_EIO);
+    }
+    if (xSemaphoreTake(handle->dma_finish_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        mp_raise_OSError(MP_ETIMEDOUT);
+    }
+    xSemaphoreGive(handle->dma_finish_sem);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mp_lcd_show_rect_obj, 5, 5, mp_lcd_show_rect);
+
+// As show_rect, but the input is a tightly packed width*height RGB565 image.
+static mp_obj_t mp_lcd_show_rect_data(size_t n_args, const mp_obj_t *args)
+{
+    (void)n_args;
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[0], &bufinfo, MP_BUFFER_READ);
+    mp_int_t x = mp_obj_get_int(args[1]), y = mp_obj_get_int(args[2]);
+    mp_int_t width = mp_obj_get_int(args[3]), height = mp_obj_get_int(args[4]);
+    dev_display_lcd_handles_t *handle = NULL;
+    dev_display_lcd_config_t *cfg = NULL;
+    esp_board_manager_get_device_handle("display_lcd", (void **)&handle);
+    if (!handle || esp_board_device_get_config_by_handle(handle, (void **)&cfg) != ESP_OK || !cfg) {
+        mp_raise_ValueError(MP_ERROR_TEXT("LCD not initialized"));
+    }
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        x >= cfg->lcd_width || y >= cfg->lcd_height ||
+        width > cfg->lcd_width - x || height > cfg->lcd_height - y ||
+        bufinfo.len < (size_t)width * height * 2) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid LCD rectangle or buffer"));
+    }
+    if (xSemaphoreTake(handle->dma_finish_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        mp_raise_OSError(MP_ETIMEDOUT);
+    }
+    const uint8_t *src = bufinfo.buf;
+    uint8_t *dst = handle->lcd_buf;
+    size_t len = (size_t)width * height * 2;
+    for (size_t i = 0; i < len; i += 2) {
+        dst[i] = src[i + 1];
+        dst[i + 1] = src[i];
+    }
+    esp_err_t ret = esp_lcd_panel_draw_bitmap(handle->panel_handle, x, y, x + width, y + height, dst);
+    if (ret != ESP_OK) {
+        xSemaphoreGive(handle->dma_finish_sem);
+        mp_raise_OSError(MP_EIO);
+    }
+    if (xSemaphoreTake(handle->dma_finish_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        mp_raise_OSError(MP_ETIMEDOUT);
+    }
+    xSemaphoreGive(handle->dma_finish_sem);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(mp_lcd_show_rect_data_obj, 5, 5, mp_lcd_show_rect_data);
+
 static mp_obj_t mp_lcd_draw_color(mp_obj_t color)
 {
     int _color = mp_obj_get_int(color);
@@ -67,6 +162,8 @@ static const mp_rom_map_elem_t lcd_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_draw_logo), MP_ROM_PTR(&mp_lcd_draw_logo_obj) },
     { MP_ROM_QSTR(MP_QSTR_draw_color), MP_ROM_PTR(&mp_lcd_draw_color_obj) },
     { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&mp_lcd_show_obj) },
+    { MP_ROM_QSTR(MP_QSTR_show_rect), MP_ROM_PTR(&mp_lcd_show_rect_obj) },
+    { MP_ROM_QSTR(MP_QSTR_show_rect_data), MP_ROM_PTR(&mp_lcd_show_rect_data_obj) },
     { MP_ROM_QSTR(MP_QSTR_PINK), MP_ROM_INT(GUI_Pink) },
     { MP_ROM_QSTR(MP_QSTR_DEEP_PINK), MP_ROM_INT(GUI_DeepPink) },
     { MP_ROM_QSTR(MP_QSTR_PURPLE), MP_ROM_INT(GUI_Purple) },

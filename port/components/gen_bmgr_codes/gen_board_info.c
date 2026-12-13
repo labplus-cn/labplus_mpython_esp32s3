@@ -12,9 +12,9 @@
 
 // Board information
 const esp_board_info_t g_esp_board_info = {
-    .name = "mpython_v3",
+    .name = "labplus_z20",
     .chip = "esp32s3",
     .version = "1.0.0",
-    .description = "mpython_v3",
+    .description = "labplus_z20",
     .manufacturer = "ESPRESSIF",
 };

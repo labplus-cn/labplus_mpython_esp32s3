@@ -11,12 +11,34 @@
 #include <stdlib.h>
 #include "esp_board_device.h"
 #include "dev_audio_codec.h"
+#include "dev_custom.h"
 #include "dev_display_lcd.h"
+#include "gen_board_device_custom.h"
 
 // Device configuration structures
+const static dev_custom_motion_sc7u22_config_t esp_bmgr_motion_sc7u22_cfg = {
+    .name = "motion_sc7u22",
+    .type = "custom",
+    .chip = "sc7u22th",
+    .i2c_addr = 24,
+    .frequency = 400000,
+    .peripheral_count = 1,
+    .peripheral_name = "i2c_master",
+};
+
+const static dev_custom_magnetic_mmc5603_config_t esp_bmgr_magnetic_mmc5603_cfg = {
+    .name = "magnetic_mmc5603",
+    .type = "custom",
+    .chip = "mmc5603nj",
+    .i2c_addr = 48,
+    .frequency = 400000,
+    .peripheral_count = 1,
+    .peripheral_name = "i2c_master",
+};
+
 const static dev_audio_codec_config_t esp_bmgr_audio_dac_cfg = {
     .name = "audio_dac",
-    .chip = "es8388",
+    .chip = "es8311",
     .type = "audio_codec",
     .adc_enabled = false,
     .adc_max_channel = 0,
@@ -24,8 +46,8 @@ const static dev_audio_codec_config_t esp_bmgr_audio_dac_cfg = {
     .adc_channel_labels = "",
     .adc_init_gain = 0,
     .dac_enabled = true,
-    .dac_max_channel = 2,
-    .dac_channel_mask = 0x3,
+    .dac_max_channel = 1,
+    .dac_channel_mask = 0x1,
     .dac_init_gain = 0,
     .pa_cfg = {
             .name = "none",
@@ -36,7 +58,7 @@ const static dev_audio_codec_config_t esp_bmgr_audio_dac_cfg = {
     .i2c_cfg = {
             .name = "i2c_master",
             .port = 0,
-            .address = 32,
+            .address = 50,
             .frequency = 400000,
         },
     .i2s_cfg = {
@@ -46,7 +68,7 @@ const static dev_audio_codec_config_t esp_bmgr_audio_dac_cfg = {
         },
     .metadata = NULL,
     .metadata_size = 0,
-    .mclk_enabled = false,
+    .mclk_enabled = true,
     .aec_enabled = false,
     .eq_enabled = false,
     .alc_enabled = false,
@@ -54,7 +76,7 @@ const static dev_audio_codec_config_t esp_bmgr_audio_dac_cfg = {
 
 const static dev_audio_codec_config_t esp_bmgr_audio_adc_cfg = {
     .name = "audio_adc",
-    .chip = "es8388",
+    .chip = "es8311",
     .type = "audio_codec",
     .adc_enabled = true,
     .adc_max_channel = 2,
@@ -74,7 +96,7 @@ const static dev_audio_codec_config_t esp_bmgr_audio_adc_cfg = {
     .i2c_cfg = {
             .name = "i2c_master",
             .port = 0,
-            .address = 32,
+            .address = 50,
             .frequency = 400000,
         },
     .i2s_cfg = {
@@ -84,7 +106,7 @@ const static dev_audio_codec_config_t esp_bmgr_audio_adc_cfg = {
         },
     .metadata = NULL,
     .metadata_size = 0,
-    .mclk_enabled = false,
+    .mclk_enabled = true,
     .aec_enabled = false,
     .eq_enabled = false,
     .alc_enabled = false,
@@ -92,30 +114,24 @@ const static dev_audio_codec_config_t esp_bmgr_audio_adc_cfg = {
 
 const static dev_display_lcd_config_t esp_bmgr_display_lcd_cfg = {
     .name = "display_lcd",
-    .chip = "jd9853",
+    .chip = "st7789",
     .sub_type = "spi",
     .lcd_width = 320,
-    .lcd_height = 172,
-    .gap_x = 0,
-    .gap_y = 34,
+    .lcd_height = 240,
     .swap_xy = true,
-    .mirror_x = true,
+    .mirror_x = false,
     .mirror_y = true,
     .need_reset = true,
-    .invert_color = false,
-    .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
+    .invert_color = true,
+    .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
     .data_endian = LCD_RGB_DATA_ENDIAN_BIG,
     .bits_per_pixel = 16,
     .sub_cfg = {
             .spi = {
                     .spi_name = "spi_display",
                     .panel_config = {
-#if CONFIG_LABPLUS_XUNFEI_JS_MIDDLE_BOARD
-                            .reset_gpio_num = -1,
-#else
-                            .reset_gpio_num = 47,
-#endif
-                            .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
+                            .reset_gpio_num = 14,
+                            .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
                             .data_endian = LCD_RGB_DATA_ENDIAN_BIG,
                             .bits_per_pixel = 16,
                             .flags = {
@@ -124,12 +140,8 @@ const static dev_display_lcd_config_t esp_bmgr_display_lcd_cfg = {
                             .vendor_config = NULL,
                         },
                     .io_spi_config = {
-#if CONFIG_MPYTHON_V3_BOARD || CONFIG_LABPLUS_XUNFEI_JS_MIDDLE_BOARD
-                            .cs_gpio_num = 34,
-#elif CONFIG_LABPLUS_LEDONG_V2_BOARD || CONFIG_LABPLUS_XUNFEI_JS_PRIMARY_BOARD
-                            .cs_gpio_num = -1,
-#endif
-                            .dc_gpio_num = 35,
+                            .cs_gpio_num = 12,
+                            .dc_gpio_num = 11,
                             .spi_mode = 0,
                             .pclk_hz = 60000000,
                             .trans_queue_depth = 1,
@@ -156,19 +168,35 @@ const static dev_display_lcd_config_t esp_bmgr_display_lcd_cfg = {
 const esp_board_device_desc_t g_esp_board_devices[] = {
     {
         .next = &g_esp_board_devices[1],
+        .name = "motion_sc7u22",
+        .type = "custom",
+        .cfg = &esp_bmgr_motion_sc7u22_cfg,
+        .cfg_size = sizeof(esp_bmgr_motion_sc7u22_cfg),
+        .init_skip = false,
+    },
+    {
+        .next = &g_esp_board_devices[2],
+        .name = "magnetic_mmc5603",
+        .type = "custom",
+        .cfg = &esp_bmgr_magnetic_mmc5603_cfg,
+        .cfg_size = sizeof(esp_bmgr_magnetic_mmc5603_cfg),
+        .init_skip = false,
+    },
+    {
+        .next = &g_esp_board_devices[3],
         .name = "audio_dac",
         .type = "audio_codec",
         .cfg = &esp_bmgr_audio_dac_cfg,
         .cfg_size = sizeof(esp_bmgr_audio_dac_cfg),
-        .init_skip = true,
+        .init_skip = false,
     },
     {
-        .next = &g_esp_board_devices[2],
+        .next = &g_esp_board_devices[4],
         .name = "audio_adc",
         .type = "audio_codec",
         .cfg = &esp_bmgr_audio_adc_cfg,
         .cfg_size = sizeof(esp_bmgr_audio_adc_cfg),
-        .init_skip = true,
+        .init_skip = false,
     },
     {
         .next = NULL,
