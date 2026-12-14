@@ -24,6 +24,23 @@ class MNIST(object):
             AI_Uart_CMD(self.uart, 0x01, AI['mnist'][0], AI['mnist'][2])
 
 
+class CNN_MNIST(object):
+    '''CNN 手写数字识别，id 为确认后的数字，max_score 为参考分数。'''
+    def __init__(self, uart, choice=1):
+        self.uart = uart
+        self.choice = choice
+        self.id = None
+        self.max_score = 0
+        self.lock = False
+        AI_Uart_CMD(self.uart, 0x01, CNN_MNIST_MODE, 0x01, cmd_data=[choice])
+        time.sleep(0.5)
+
+    def recognize(self):
+        time.sleep_ms(20)
+        if not self.lock:
+            AI_Uart_CMD(self.uart, 0x01, CNN_MNIST_MODE, 0x02)
+
+
 class YOLO(object):
     '''物体识别'''
     def __init__(self, uart, choice=1, flag=1):

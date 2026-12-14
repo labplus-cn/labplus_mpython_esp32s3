@@ -160,6 +160,28 @@ static void machine_timer_isr(void *self_in) {
     }
 }
 
+#if MICROPY_KBD_EXCEPTION
+// Scheduled callbacks run under a protective exception handler. Forward a
+// keyboard interrupt to the main task instead of consuming it in that handler.
+static mp_obj_t machine_timer_dispatch(mp_obj_t callback, mp_obj_t timer) {
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        mp_call_function_1(callback, timer);
+        nlr_pop();
+    } else {
+        mp_obj_t exc = MP_OBJ_FROM_PTR(nlr.ret_val);
+        if (mp_obj_is_subclass_fast(MP_OBJ_FROM_PTR(mp_obj_get_type(exc)),
+                MP_OBJ_FROM_PTR(&mp_type_KeyboardInterrupt))) {
+            mp_sched_exception(exc);
+        } else {
+            mp_obj_print_exception(&mp_plat_print, exc);
+        }
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(machine_timer_dispatch_obj, machine_timer_dispatch);
+#endif
+
 static void machine_timer_isr_handler(machine_timer_obj_t *self) {
     mp_sched_schedule(self->callback, self);
     mp_hal_wake_main_task_from_isr();
@@ -252,7 +274,13 @@ static mp_obj_t machine_timer_init_helper(machine_timer_obj_t *self, mp_uint_t n
 
     self->repeat = args[ARG_mode].u_int;
     self->handler = machine_timer_isr_handler;
+    #if MICROPY_KBD_EXCEPTION
+    // Capture the callback so an already queued event keeps its original
+    // callback even if the timer is subsequently reinitialised.
+    self->callback = mp_obj_new_bound_meth(MP_OBJ_FROM_PTR(&machine_timer_dispatch_obj), args[ARG_callback].u_obj);
+    #else
     self->callback = args[ARG_callback].u_obj;
+    #endif
 
     machine_timer_enable(self);
 

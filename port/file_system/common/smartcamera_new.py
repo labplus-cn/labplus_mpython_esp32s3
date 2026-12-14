@@ -82,6 +82,91 @@ def _control_operation(method):
 
 
 class SmartCamera:
+    @staticmethod
+    def _parse_result_list(text):
+        """Read a flat legacy Python literal list without executing expressions."""
+        text = text.strip()
+        if len(text) < 2 or text[0] != '[' or text[-1] != ']':
+            raise ValueError('invalid result list')
+        i, end, values = 1, len(text) - 1, []
+        while True:
+            while i < end and text[i].isspace():
+                i += 1
+            if i == end:
+                return values
+            if text[i] in ("'", '"'):
+                quote = text[i]
+                i += 1
+                chars = []
+                while i < end and text[i] != quote:
+                    char = text[i]
+                    i += 1
+                    if char == '\\':
+                        if i >= end:
+                            raise ValueError('invalid escape')
+                        char = text[i]
+                        i += 1
+                        if char in ('x', 'u', 'U'):
+                            count = {'x': 2, 'u': 4, 'U': 8}[char]
+                            digits = text[i:i + count]
+                            if len(digits) != count:
+                                raise ValueError('invalid escape')
+                            char = chr(int(digits, 16))
+                            i += count
+                        else:
+                            escapes = {'n': '\n', 'r': '\r', 't': '\t', 'b': '\b',
+                                       'f': '\f', 'v': '\v', 'a': '\a',
+                                       '\\': '\\', "'": "'", '"': '"'}
+                            if char not in escapes:
+                                raise ValueError('invalid escape')
+                            char = escapes[char]
+                    chars.append(char)
+                if i >= end:
+                    raise ValueError('unterminated string')
+                i += 1
+                values.append(''.join(chars))
+            else:
+                start = i
+                while i < end and text[i] != ',':
+                    i += 1
+                token = text[start:i].strip()
+                if token == 'None':
+                    values.append(None)
+                else:
+                    if not token or not token.lstrip('-').isdigit():
+                        raise ValueError('invalid result value')
+                    values.append(int(token))
+            while i < end and text[i].isspace():
+                i += 1
+            if i == end:
+                return values
+            if text[i] != ',':
+                raise ValueError('invalid result separator')
+            i += 1
+
+    def _receive_qrcode_chunk(self, packet):
+        sequence, index, total, result_id, checksum = packet[5:10]
+        part = bytes(packet[21:-1])
+        if not total or total > 21 or index >= total or not part or len(part) > 200:
+            raise ValueError('invalid QR chunk')
+        if (sequence + index + total + result_id + sum(part)) & 0xff != checksum:
+            raise ValueError('QR chunk checksum mismatch')
+        if index == 0:
+            self.qrcode.id = self.qrcode.info = None
+            self._qr_chunks = [sequence, total, result_id, 0, bytearray()]
+        state = getattr(self, '_qr_chunks', None)
+        if state is None or state[:4] != [sequence, total, result_id, index]:
+            raise ValueError('QR chunks out of order')
+        state[4].extend(part)
+        if len(state[4]) > 4096:
+            raise ValueError('QR result too long')
+        state[3] += 1
+        if state[3] == total:
+            info = bytes(state[4]).decode('utf-8')
+            self.qrcode.id = None if result_id == 0xff else result_id
+            self.qrcode.info = info
+            self._qr_chunks = None
+
     def __init__(self, rx=Pin.P15, tx=Pin.P16):
         self.sensor_choice = 1
         self._uart_tx_guard = _thread.allocate_lock()
@@ -91,6 +176,8 @@ class SmartCamera:
         self.lock = False
         self.connected = False
         self.last_error = None
+        self.mode_confirmation_supported = None
+        self.mode_init_confirmed = None
         self._model_parameters = {}
         self._face_parameters = (1, 80)
         self._uart_rx = [bytearray()]
@@ -209,7 +296,10 @@ class SmartCamera:
                         elif packet[4] == 0x01:
                             time.sleep_ms(50)
                             self._clear_uart_input()
-                            self._check_mode_init_protocol()
+                            self.mode_confirmation_supported = self._check_mode_init_protocol()
+                            self.mode_init_confirmed = None
+                            if not self.mode_confirmation_supported:
+                                print('旧版摄像头：模式初始化结果无法确认')
                             self.connected = True
                             self.last_error = None
                             print('==AI摄像头通信成功==')
@@ -238,6 +328,10 @@ class SmartCamera:
         self._store_mode_object("mnist", MNIST(self._mode_uart(), choice=_choice))
         self.mode = MNIST_MODE
 
+    def _cnn_mnist_init(self, _choice):
+        self._store_mode_object("cnn_mnist", CNN_MNIST(self._mode_uart(), choice=_choice))
+        self.mode = CNN_MNIST_MODE
+
     def _yolo_detect_init(self, _choice):
         self._store_mode_object("yolo_detect", YOLO(self._mode_uart(), choice=_choice))
         self.mode = OBJECT_RECOGNIZATION_MODE
@@ -260,6 +354,7 @@ class SmartCamera:
         self.slc_parameter = [_class_num, _sample_num, _threshold, _choice]
 
     def _qrcode_init(self, _choice):
+        self._qr_chunks = None
         self._store_mode_object("qrcode", QRCode_recognization(self._mode_uart(), choice=_choice))
         self.mode = QRCODE_MODE
 
@@ -334,12 +429,49 @@ class SmartCamera:
     
     def _factory_init(self):
         self.mode = FACTORY_MODE
+        self.tf_status = None
+        self.tf_sn = ''
+        self._factory_status_received = False
         AI_Uart_CMD(self.uart, 0x01, 0x01, FACTORY_MODE, [0x01])
-        time.sleep(1)
+
+    def _apply_factory_status(self, packet):
+        if packet is None or len(packet) < 12 or packet[3] != FACTORY_MODE or packet[4] != 0x01:
+            return False
+        if packet[2] == 0x01:
+            self.a_status, self.b_status, self.tf_status = packet[5], packet[6], packet[7]
+            self._factory_status_received = True
+            return True
+        if packet[2] in (0x02, 0x03) and len(packet) >= 22:
+            values = self._parse_result_list(bytes(packet[21:-1]).decode('utf-8', 'strict'))
+            if len(values) != 1 or not isinstance(values[0], str):
+                raise ValueError('invalid factory result')
+            self.a_status, self.b_status, self.tf_status = packet[5], packet[6], packet[7]
+            self.tf_sn = values[0]
+            self._factory_status_received = True
+            return True
+        return False
+
+    def _wait_factory_status(self):
+        if getattr(self, '_factory_status_received', False):
+            return True
+        for _ in range(60):
+            packet = self._read_uart_packet(control=True)
+            while packet is not None:
+                try:
+                    if self._apply_factory_status(packet):
+                        return True
+                except (ValueError, UnicodeError) as error:
+                    print('工厂状态解析失败:', error)
+                packet = self._read_uart_packet(control=True)
+            time.sleep_ms(50)
+        return False
 
     # All public initializers use the same exit, initialization and ACK flow.
     def mnist_init(self, _choice):
         return self._switch_to_initializer(MNIST_MODE, '_mnist_init', (_choice,))
+
+    def cnn_mnist_init(self, _choice=1):
+        return self._switch_to_initializer(CNN_MNIST_MODE, '_cnn_mnist_init', (_choice,))
 
     def yolo_detect_init(self, _choice):
         return self._switch_to_initializer(OBJECT_RECOGNIZATION_MODE, '_yolo_detect_init', (_choice,))
@@ -422,6 +554,7 @@ class SmartCamera:
     _MODE_INITIALIZERS = {
         DEFAULT_MODE: "_canvas_init",
         MNIST_MODE: "_mnist_init",
+        CNN_MNIST_MODE: "_cnn_mnist_init",
         OBJECT_RECOGNIZATION_MODE: "_yolo_detect_init",
         FACE_DETECTION_MODE: "_face_detect_init",
         FACE_RECOGNIZATION_MODE: "_face_recognize_init",
@@ -439,6 +572,7 @@ class SmartCamera:
     }
     _MODE_OBJECTS = {
         MNIST_MODE: "mnist",
+        CNN_MNIST_MODE: "cnn_mnist",
         OBJECT_RECOGNIZATION_MODE: "yolo_detect",
         FACE_DETECTION_MODE: "face_detect",
         FACE_RECOGNIZATION_MODE: "fcr",
@@ -457,6 +591,7 @@ class SmartCamera:
 
     def _mode_name(self, mode):
         extra = {
+            CNN_MNIST_MODE: "CNN手写数字",
             KPU_YOLO_MODEL_MODE: "KPU YOLO",
             VIDEO_MODE: "Video",
             FACTORY_MODE: "Factory",
@@ -516,6 +651,7 @@ class SmartCamera:
                 model.lock = True
         self.mode = DEFAULT_MODE
         self.connected = False
+        self.mode_init_confirmed = None
 
     def _request_mode_exit(self, mode):
         for _ in range(MODE_EXIT_RETRIES):
@@ -534,7 +670,7 @@ class SmartCamera:
         raise RuntimeError("camera mode switch timed out")
 
     def _device_error_text(self, packet, mode, nonce):
-        if (packet is None or len(packet) < 22 or packet[2] != 0x02
+        if (packet is None or len(packet) < 22 or packet[2] not in (0x02, 0x03)
                 or packet[3] != 0x01 or packet[4] != 0xFB
                 or packet[5] != mode or packet[6] != nonce):
             return None
@@ -562,10 +698,9 @@ class SmartCamera:
                 if (packet is not None and packet[2] == 0x01 and packet[3] == 0x01
                         and packet[4] == 0xFD and packet[5] == 0
                         and packet[6] in (0, 1) and packet[7] == nonce):
-                    return
+                    return True
                 time.sleep_ms(50)
-        raise RuntimeError("K210 mode confirmation protocol did not reply; "
-                           "check the connection and use matching Owl 3.1 or Gansu v1 firmware")
+        return False
 
     def _wait_mode_init(self, mode):
         nonce = self._next_mode_nonce()
@@ -575,6 +710,11 @@ class SmartCamera:
         for _ in range(MODE_INIT_ACK_RETRIES):
             packet = self._read_uart_packet(control=True)
             while packet is not None:
+                if mode == FACTORY_MODE:
+                    try:
+                        self._apply_factory_status(packet)
+                    except (ValueError, UnicodeError) as error:
+                        print('工厂状态解析失败:', error)
                 detail = self._device_error_text(packet, mode, nonce)
                 if detail is not None:
                     remote_error = detail
@@ -592,6 +732,8 @@ class SmartCamera:
         raise RuntimeError('camera mode initialization timed out; update camera firmware')
 
     def _switch_to_initializer(self, mode, method, args):
+        if mode == CNN_MNIST_MODE and getattr(self, 'mode_confirmation_supported', None) is False:
+            raise RuntimeError('CNN digit mode requires matching camera firmware')
         if not self._control_guard.acquire(False):
             raise RuntimeError("camera control is busy")
         if self.lock:
@@ -608,13 +750,20 @@ class SmartCamera:
             try:
                 if not self.connected:
                     raise RuntimeError("camera connection needs recovery")
-                self._request_mode_exit(mode)
+                if (getattr(self, 'mode_confirmation_supported', None) is False
+                        and self.mode == mode and self.mode != DEFAULT_MODE):
+                    raise RuntimeError('legacy camera requires reset for repeated mode')
+                if not (getattr(self, 'mode_confirmation_supported', None) is False
+                        and self.mode == DEFAULT_MODE):
+                    self._request_mode_exit(mode)
                 time.sleep(2)
             except Exception as error:
                 self.last_error = str(error)
                 self._invalidate_mode_objects()
                 if not self._wait_for_ai_init_locked():
                     raise RuntimeError("camera recovery failed: " + self.last_error)
+            if mode == CNN_MNIST_MODE and getattr(self, 'mode_confirmation_supported', None) is False:
+                raise RuntimeError('CNN digit mode requires matching camera firmware')
             self._clear_uart_input()
             self._invalidate_mode_objects()
             getattr(self, method)(*args)
@@ -622,12 +771,22 @@ class SmartCamera:
             target_model = getattr(self, target_attribute, None) if target_attribute else None
             if target_model is not None:
                 target_model.lock = True
-            self._wait_mode_init(mode)
+            if getattr(self, 'mode_confirmation_supported', None) is False:
+                self.mode_init_confirmed = False
+                print('旧版摄像头：已发送初始化命令，结果未经确认')
+            else:
+                self._wait_mode_init(mode)
+                self.mode_init_confirmed = True
             if target_model is not None:
                 target_model.lock = False
             self.connected = True
             self.last_error = None
-            time.sleep(1)
+            if mode == FACTORY_MODE:
+                if not self._wait_factory_status():
+                    self.last_error = 'factory status timed out'
+                    print('等待摄像头工厂状态超时')
+            else:
+                time.sleep(1)
             print("当前模式:", self._mode_name(self.mode))
             return True
         except Exception as error:
@@ -653,7 +812,7 @@ class SmartCamera:
         if DEBUG:
             print(CMD)
             print("===CMD===")          
-        if (CMD is not None and len(CMD) >= 22 and CMD[2] == 0x02
+        if (CMD is not None and len(CMD) >= 22 and CMD[2] in (0x02, 0x03)
                 and CMD[3] == 0x01 and CMD[4] == 0xFB):
             message = bytes(CMD[21:-1]).decode("utf-8", "ignore")
             print("[K210 error mode %d]" % CMD[5], message)
@@ -665,6 +824,12 @@ class SmartCamera:
 
             if(self.mode==DEFAULT_MODE):
                 pass
+            elif(self.mode==CNN_MNIST_MODE and self.cnn_mnist!=None):
+                if CMD[3]==CNN_MNIST_MODE and CMD[4]==0x02:
+                    if CMD[5]==0xff:
+                        self.cnn_mnist.id,self.cnn_mnist.max_score = None,0
+                    else:
+                        self.cnn_mnist.id,self.cnn_mnist.max_score = CMD[5],round(int(CMD[6])/100,2)
             elif(self.mode==MNIST_MODE and self.mnist!=None):
                 if(len(CMD)>0):
                     if(CMD[3]==MNIST_MODE and CMD[4]==0x02):
@@ -672,7 +837,7 @@ class SmartCamera:
                             self.mnist.id,self.mnist.max_score = None,0
                         else:
                             self.mnist.id,self.mnist.max_score = CMD[5],round(int(CMD[6])/100,2)
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     pass
@@ -683,7 +848,7 @@ class SmartCamera:
                             self.yolo_detect.id,self.yolo_detect.max_score,self.yolo_detect.objnum = None,0,0
                         else:
                             self.yolo_detect.id,self.yolo_detect.max_score,self.yolo_detect.objnum = CMD[5],round(int(CMD[6])/100,2),CMD[7]
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     pass
@@ -694,7 +859,7 @@ class SmartCamera:
                             self.face_detect.face_num,self.face_detect.max_score = 0,0
                         else:
                             self.face_detect.face_num,self.face_detect.max_score = CMD[5],round(int(CMD[6])/100,2)
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     pass
@@ -705,7 +870,7 @@ class SmartCamera:
                             self.fcr.id,self.fcr.max_score = None,0
                         else:
                             self.fcr.id,self.fcr.max_score = CMD[5],round(int(CMD[6])/100,2)
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     pass
@@ -716,7 +881,7 @@ class SmartCamera:
                             self.slc.id,self.slc.max_score = None,None
                         else:
                             self.slc.id,self.slc.max_score = CMD[5],CMD[6]/10
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     pass
@@ -730,24 +895,31 @@ class SmartCamera:
                                 self.color.id = int(CMD[5])
                     else:
                         self.color.id = None
-                except:
+                except Exception:
                     self.color.id = None
             elif(self.mode==QRCODE_MODE and self.qrcode!=None):
                 try:
                     if(len(CMD)>0):
                         if(CMD[2]==0x01 and CMD[3]==QRCODE_MODE and CMD[4]==0x03 and CMD[5]==0xff):#
+                            self._qr_chunks = None
                             self.qrcode.id = None
                             self.qrcode.info = None
-                        elif(CMD[2]==0x02 and CMD[3]==QRCODE_MODE and CMD[4]==0x03):
+                        elif(CMD[2] in (0x02, 0x03) and CMD[3]==QRCODE_MODE and CMD[4]==0x03):
                             _str = str(bytes(CMD[21:-1]).decode('UTF-8','ignore'))
-                            data = eval(_str)
+                            data = self._parse_result_list(_str)
+                            if len(data) != 2 or (data[0] is not None and not isinstance(data[0], int)) or not isinstance(data[1], str):
+                                raise ValueError('invalid QR result')
+                            self._qr_chunks = None
                             self.qrcode.id = data[0]
                             self.qrcode.info = data[1]
+                        elif(CMD[2] in (0x02, 0x03) and CMD[3]==QRCODE_MODE and CMD[4]==0x04):
+                            self._receive_qrcode_chunk(CMD)
                     else:
                         self.qrcode.id = None
                         self.qrcode.info = None
                 except Exception as e:
                     print("QRCODE ERROR:",e)
+                    self._qr_chunks = None
                     self.qrcode.id = None
                     self.qrcode.info = None
             elif(self.mode==SPEECH_RECOGNIZATION_MODE and self.asr!=None):
@@ -758,11 +930,11 @@ class SmartCamera:
                                 self.asr.result = None
                             else:
                                 self.asr.result = int(CMD[5])
-                        elif(CMD[2]==0x02):
+                        elif(CMD[2] in (0x02, 0x03)):
                             self.asr.result = None
                     else:
                         self.asr.result = None
-                except:
+                except Exception:
                     self.asr.result = None
             elif(self.mode==GUIDEPOST_MODE and self.guidepost!=None):#10
                 if(len(CMD)>0):
@@ -772,7 +944,7 @@ class SmartCamera:
                         else:
                             max_index,self.guidepost.max_score = CMD[5],round(int(CMD[6])/100,2)
                             self.guidepost.id = self.guidepost.labels[max_index]
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     self.guidepost.id,self.guidepost.max_score = None,0
@@ -783,7 +955,7 @@ class SmartCamera:
                             self.kpu_model.id,self.kpu_model.max_score = None,0
                         else:
                             self.kpu_model.id ,self.kpu_model.max_score = CMD[5],round(int(CMD[6])/100,2)
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     self.kpu_model.id ,self.kpu_model.max_score = None,0
@@ -791,7 +963,7 @@ class SmartCamera:
                 if(len(CMD)>0):
                     if(CMD[2]==0x01 and CMD[3]==TRACK_MODE and CMD[4]==0x02 and CMD[5]==0xff):
                         self.track.x,self.track.y,self.track.cx,self.track.cy,self.track.w,self.track.h,self.track.pixels,self.track.count,self.track.code = None,None,None,None,None,None,None,None,None
-                    elif(CMD[2]==0x02 and CMD[3]==TRACK_MODE and CMD[4]==0x02):
+                    elif(CMD[2] in (0x02, 0x03) and CMD[3]==TRACK_MODE and CMD[4]==0x02):
                         _str = str(bytes(CMD[21:-1]).decode('UTF-8','ignore'))
                         data = _str.split('|')
                         self.track.x,self.track.y,self.track.cx,self.track.cy,self.track.w,self.track.h,self.track.pixels,self.track.count,self.track.code = int(data[0]),int(data[1]),int(data[2]),int(data[3]),int(data[4]),int(data[5]),int(data[6]),int(data[7]),hammingWeight(int(CMD[5]))        
@@ -803,9 +975,11 @@ class SmartCamera:
                 if(len(CMD)>0):
                     if(CMD[2]==0x01 and CMD[3]==AI['color_statistics'][0] and CMD[4]==AI['color_statistics'][2] and CMD[5]==0xff):
                         self.color_statistics.row_data1,self.color_statistics.row_data2,self.color_statistics.row_data3,self.color_statistics.line_get_regression_data = [None,None,None,None,None],[None,None,None,None,None],[None,None,None,None,None],[None,None,None,None,None,None,None,None]
-                    elif(CMD[2]==0x02 and CMD[3]==AI['color_statistics'][0] and CMD[4]==AI['color_statistics'][2]):
+                    elif(CMD[2] in (0x02, 0x03) and CMD[3]==AI['color_statistics'][0] and CMD[4]==AI['color_statistics'][2]):
                         _str = str(bytes(CMD[21:-1]).decode('UTF-8','ignore'))
-                        data = eval(_str)
+                        data = self._parse_result_list(_str)
+                        if len(data) != 8 or any(not isinstance(value, int) for value in data):
+                            raise ValueError('invalid line result')
                         self.color_statistics.row_data1,self.color_statistics.row_data2,self.color_statistics.row_data3,self.color_statistics.line_get_regression_data = [int(CMD[5]),int(CMD[6]),int(CMD[7]),int(CMD[8]),int(CMD[9])],[int(CMD[10]),int(CMD[11]),int(CMD[12]),int(CMD[13]),int(CMD[14])],[int(CMD[15]),int(CMD[16]),int(CMD[17]),int(CMD[18]),int(CMD[19])],[int(data[0]),int(data[1]),int(data[2]),int(data[3]),int(data[4]),int(data[5]),int(data[6]),int(data[7])]
                     self.color_statistics.data = [self.color_statistics.row_data1,self.color_statistics.row_data2,self.color_statistics.row_data3]
                 # else:
@@ -815,7 +989,7 @@ class SmartCamera:
                 if(len(CMD)>0):
                     if(CMD[2]==0x01 and CMD[3]==AI['color_extracto'][0] and CMD[4]==AI['color_extracto'][2] and CMD[5]==0xff):
                         self.color_extracto.L,self.color_extracto.A,self.color_extracto.B = None,None,None
-                    elif(CMD[2]==0x02 and CMD[3]==AI['color_extracto'][0] and CMD[4]==AI['color_extracto'][2]):
+                    elif(CMD[2] in (0x02, 0x03) and CMD[3]==AI['color_extracto'][0] and CMD[4]==AI['color_extracto'][2]):
                         _str = str(bytes(CMD[21:-1]).decode('UTF-8','ignore'))
                         data = _str.split('|')
                         self.color_extracto.L,self.color_extracto.A,self.color_extracto.B = int(data[0]),int(data[1]),int(data[2])
@@ -828,7 +1002,7 @@ class SmartCamera:
                 if(len(CMD)>0):
                     if(CMD[2]==0x01 and CMD[3]==AI['apriltag'][0] and CMD[4]==AI['apriltag'][2] and CMD[5]==0xff):
                         self.apriltag.tag_family,self.apriltag.tag_id = None,None
-                    elif(CMD[2]==0x02 and CMD[3]==AI['apriltag'][0] and CMD[4]==AI['apriltag'][2]):
+                    elif(CMD[2] in (0x02, 0x03) and CMD[3]==AI['apriltag'][0] and CMD[4]==AI['apriltag'][2]):
                         # _str = str(bytes(CMD[21:-1]).decode('UTF-8','ignore'))
                         _str = str(bytes(CMD[21:-1]).decode('UTF-8','ignore'))
                         data = _str.split('|')
@@ -842,19 +1016,13 @@ class SmartCamera:
                             self.kpu_yolo_model.id,self.kpu_yolo_model.max_score = None,0
                         else:
                             self.kpu_yolo_model.id ,self.kpu_yolo_model.max_score = CMD[5],round(int(CMD[6])/100,2)
-                    elif(CMD[2]==0x02):
+                    elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:
                     self.kpu_yolo_model.id ,self.kpu_yolo_model.max_score = None,0
             elif(self.mode==FACTORY_MODE):
                 if(len(CMD)>0):
-                    # if(CMD[2]==0x01 and CMD[3]==FACTORY_MODE and CMD[4]==0x01):
-                    #     self.a_status,self.b_status,self.tf_status = CMD[5],CMD[6],CMD[7]
-                    if(CMD[2]==0x02 and CMD[3]==FACTORY_MODE and CMD[4]==0x01):
-                        _str = str(bytes(CMD[21:-1]).decode('UTF-8','ignore'))
-                        data = eval(_str)
-                        self.a_status,self.b_status,self.tf_status = CMD[5],CMD[6],CMD[7]
-                        self.tf_sn = data[0]
+                    self._apply_factory_status(CMD)
                 else:
                     pass
             else:

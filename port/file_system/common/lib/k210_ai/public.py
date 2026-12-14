@@ -35,6 +35,7 @@ AI ={
 
 DEFAULT_MODE = 1 #默认
 MNIST_MODE = 2 #数字识别
+CNN_MNIST_MODE = 17 # CNN 手写数字识别
 OBJECT_RECOGNIZATION_MODE = 3 #20类物体识别
 FACE_DETECTION_MODE = 4 #人脸检测
 FACE_RECOGNIZATION_MODE = 5 #人脸识别
@@ -101,7 +102,7 @@ def uart_handle(uart, rx_state=None):
             return None
         if rx_buf[2] == 0x01:
             size = 12
-        elif rx_buf[2] == 0x02:
+        elif rx_buf[2] in (0x02, 0x03):
             if len(rx_buf) < 21:
                 return None
             size = 22 + rx_buf[20]
@@ -112,7 +113,8 @@ def uart_handle(uart, rx_state=None):
         if len(rx_buf) < size:
             return None
         if ((rx_buf[2] == 0x01 and CheckCode(rx_buf[:11]) != rx_buf[11])
-                or (rx_buf[2] == 0x02 and rx_buf[size - 1] != 0xAB)):
+                or (rx_buf[2] == 0x02 and rx_buf[size - 1] != 0xAB)
+                or (rx_buf[2] == 0x03 and CheckCode(rx_buf[:size - 1]) != rx_buf[size - 1])):
             rx_buf = rx_buf[1:]
             rx_state[0] = rx_buf
             continue
