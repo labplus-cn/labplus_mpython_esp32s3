@@ -23,7 +23,7 @@ try:
             print(
                 '物体:', name,
                 '类别ID:', object_id,
-                '分数:', camera.yolo_detect.max_score,
+                '概率:', camera.yolo_detect.max_score,
                 '数量:', camera.yolo_detect.objnum
             )
 

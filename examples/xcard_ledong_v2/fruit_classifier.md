@@ -2,7 +2,7 @@
 
 **当前模型为占位模型。** 摄像头默认镜像在 `0xC50000` 保留原路标模型 `qingjiao3.kmodel`，用于接口联调；正式果蔬模型后续替换。现阶段输出不能用于判断果蔬类别或好坏，实际能否推理及输出需结合模型兼容性验证。
 
-运行 `fruit_classifier.py` 会尝试调用该 KPU 模型。接口读取模型类别编号 `camera.kpu_model.id` 和分数 `max_score`；低于摄像头门限时 ID 为 `None`。
+运行 `fruit_classifier.py` 会尝试调用该 KPU 模型。接口读取模型类别编号 `camera.kpu_model.id` 和模型输出值 `max_score`；低于摄像头门限时 ID 为 `None`。
 
 `kmodel_init(_komodel_path='0xC50000', width=192, height=192)` 从 K210 Flash `0xC50000` 加载模型，不从 SD 卡导入模型。当前占位模型输入为 `192×192×3`，窗口尺寸必须与模型输入一致。当前接口不回传目标框坐标。正式模型替换时需核对输入尺寸、输出格式、类别表及 Flash 空间，并同步更新 K210 打包脚本对原占位模型的校验。
 
@@ -20,7 +20,7 @@
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `camera.kpu_model.id` | `int` 或 `None` | 模型类别编号；低于摄像头内部固定的 `0.7` 门限、尚未收到结果或结果过期时为 `None`。 |
-| `camera.kpu_model.max_score` | `int` 或 `float` | 摄像头回传分数经主控除以 100；无有效结果时为整数 `0`，有效结果时为浮点数。具体含义及范围需结合正式模型确认。 |
+| `camera.kpu_model.max_score` | `int` 或 `float` | 摄像头回传的模型输出值经主控除以 100；无有效结果时为整数 `0`，有效结果时为浮点数。具体含义及范围需结合正式模型确认。 |
 
 `camera.kpu_model.recognize()` 的返回值类型为 `None`；识别结果通过上述属性读取。
 

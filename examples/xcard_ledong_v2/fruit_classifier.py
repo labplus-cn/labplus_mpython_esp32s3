@@ -21,7 +21,7 @@ try:
         if camera.kpu_model.id is not None:
             print(
                 '模型类别ID:', camera.kpu_model.id,
-                '模型分数:', camera.kpu_model.max_score
+                '模型输出值:', camera.kpu_model.max_score
             )
 
         time.sleep_ms(50)

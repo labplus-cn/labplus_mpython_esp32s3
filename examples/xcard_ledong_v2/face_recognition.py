@@ -31,10 +31,10 @@ try:
         if camera.fcr.status == FACE_NO_FACE:
             print('未识别到人脸')
         elif camera.fcr.status == FACE_UNREGISTERED:
-            print('识别到未标注人脸，分数:', camera.fcr.max_score)
+            print('识别到未标注人脸，相似度:', camera.fcr.max_score)
         elif camera.fcr.status == FACE_REGISTERED:
             print('识别到已标注人脸，ID:', camera.fcr.id,
-                  '分数:', camera.fcr.max_score)
+                  '相似度:', camera.fcr.max_score)
 
         time.sleep_ms(50)
 finally:
