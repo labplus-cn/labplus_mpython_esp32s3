@@ -10,6 +10,10 @@ MODE_EXIT_RETRIES = 180       # 180 x 100 ms ~= 18 seconds
 AI_RESET_RETRIES = 180        # 180 x 100 ms ~= 18 seconds
 AI_HANDSHAKE_RETRIES = 360    # 360 x 150 ms ~= 54 seconds
 MODE_INIT_ACK_RETRIES = 1080  # 1080 x 50 ms ~= 54 seconds
+RESULT_TIMEOUT_MS = 3000     # Age since the last complete recognition result
+FACTORY_STATUS_TIMEOUT_MS = 3000
+FACTORY_LCD_TEST_MS = 6100
+FACTORY_LED_TEST_MS = 3200
 
 class _CameraUART:
     """Serialize every write to the physical camera UART."""
@@ -49,6 +53,14 @@ class _ModeUART:
         try:
             if self.generation != camera._uart_generation:
                 return 0
+            if getattr(camera, '_mode_uart_paused', False):
+                # A recognition request that raced its model lock is disposable.
+                # Other commands must report failure so callers can retry.
+                if (len(data) >= 5 and data[2] == 0x01
+                        and data[3] == camera.mode
+                        and data[4] == camera._RESULT_COMMANDS.get(camera.mode)):
+                    return 0
+                raise RuntimeError('camera control is busy')
             return camera._uart_device.write(data)
         finally:
             guard.release()
@@ -176,6 +188,9 @@ class SmartCamera:
         self.lock = False
         self.connected = False
         self.last_error = None
+        self.last_error_mode = None
+        self.result_timeout_ms = RESULT_TIMEOUT_MS
+        self._result_updated_at = None
         self.mode_confirmation_supported = None
         self.mode_init_confirmed = None
         self._model_parameters = {}
@@ -194,6 +209,8 @@ class SmartCamera:
         self.b_status = 0
         self.tf_status = 0
         self.tf_sn = ''
+        self._factory_status_received = False
+        self._factory_sn_received = False
 
     def _read_uart_packet(self, control=False):
         if self.lock and not control:
@@ -210,7 +227,7 @@ class SmartCamera:
     def _clear_uart_input(self):
         self._uart_guard.acquire()
         try:
-            self._uart_rx[0] = bytearray()
+            self._uart_rx = [bytearray()]
             pending = self.uart.any()
             if pending:
                 self.uart.read(pending)
@@ -222,6 +239,7 @@ class SmartCamera:
 
     def _store_mode_object(self, attribute, model):
         model.lock = True
+        self._result_updated_at = None
         setattr(self, attribute, model)
 
     def _invalidate_mode_uart(self):
@@ -302,6 +320,7 @@ class SmartCamera:
                                 print('旧版摄像头：模式初始化结果无法确认')
                             self.connected = True
                             self.last_error = None
+                            self.last_error_mode = None
                             print('==AI摄像头通信成功==')
                             print('==AI camera communication successful==')
                             return True
@@ -321,7 +340,19 @@ class SmartCamera:
     
     @_control_operation
     def sensor_config(self,_choice,_framesize,_pixformat,_w,_h,_vflip,_hmirror,_brightness,_contrast,_saturation,_gain,_whitebal,_freq,_dual_buff):
-        _str = str(_framesize)+'|'+ str(_pixformat)+'|'+ str(_vflip)+'|'+ str(_hmirror)+'|'+ str(_brightness)+'|'+ str(_contrast)+'|'+ str(_saturation)+'|'+ str(_gain)+'|'+ str(_whitebal)+'|'+ str(_w)+'|'+ str(_h)+'|'+ str(_freq)+'|'+ str(_dual_buff)
+        # Older K210 Blockly programs generated the last two arguments reversed.
+        if _freq in (0, 1) and isinstance(_dual_buff, int) and _dual_buff > 1:
+            _freq, _dual_buff = _dual_buff, _freq
+        if not isinstance(_freq, int) or isinstance(_freq, bool) or _freq <= 1 or _freq > 0x7fffffff:
+            raise ValueError('sensor frequency must be an integer greater than 1 Hz')
+        if not isinstance(_dual_buff, int) or _dual_buff not in (0, 1):
+            raise ValueError('dual buffer must be 0, 1, False or True')
+        # Old camera firmware parses these fields with int().
+        _hmirror = int(_hmirror) if isinstance(_hmirror, bool) else _hmirror
+        _vflip = int(_vflip) if isinstance(_vflip, bool) else _vflip
+        _gain = int(_gain) if isinstance(_gain, bool) else _gain
+        _whitebal = int(_whitebal) if isinstance(_whitebal, bool) else _whitebal
+        _str = str(_framesize)+'|'+ str(_pixformat)+'|'+ str(_hmirror)+'|'+ str(_vflip)+'|'+ str(_brightness)+'|'+ str(_contrast)+'|'+ str(_saturation)+'|'+ str(_gain)+'|'+ str(_whitebal)+'|'+ str(_w)+'|'+ str(_h)+'|'+ str(_freq)+'|'+ str(int(_dual_buff))
         AI_Uart_CMD_String(uart=self.uart, cmd=AI['sensor'][0], cmd_type=AI['sensor'][1], cmd_data=[_choice,0,0], str_buf=_str)
 
     def _mnist_init(self, _choice):
@@ -349,7 +380,7 @@ class SmartCamera:
         raise ValueError("speech recognition is not supported by the current K210 firmware")
     
     def _self_learning_classifier_init(self, _class_num, _sample_num, _threshold, _choice):
-        self._store_mode_object("slc", Self_learning_classfier(self._mode_uart(), class_num=_class_num, sample_num=_sample_num, choice=_choice))
+        self._store_mode_object("slc", Self_learning_classfier(self._mode_uart(), class_num=_class_num, sample_num=_sample_num, choice=_choice, threshold=_threshold))
         self.mode = SELF_LEARNING_CLASSIFIER_MODE
         self.slc_parameter = [_class_num, _sample_num, _threshold, _choice]
 
@@ -432,11 +463,14 @@ class SmartCamera:
         self.tf_status = None
         self.tf_sn = ''
         self._factory_status_received = False
+        self._factory_sn_received = False
         AI_Uart_CMD(self.uart, 0x01, 0x01, FACTORY_MODE, [0x01])
 
     def _apply_factory_status(self, packet):
         if packet is None or len(packet) < 12 or packet[3] != FACTORY_MODE or packet[4] != 0x01:
             return False
+        if any(value not in (0, 1) for value in packet[5:8]):
+            raise ValueError('invalid factory status flags')
         if packet[2] == 0x01:
             self.a_status, self.b_status, self.tf_status = packet[5], packet[6], packet[7]
             self._factory_status_received = True
@@ -448,68 +482,85 @@ class SmartCamera:
             self.a_status, self.b_status, self.tf_status = packet[5], packet[6], packet[7]
             self.tf_sn = values[0]
             self._factory_status_received = True
+            self._factory_sn_received = True
             return True
         return False
 
-    def _wait_factory_status(self):
-        if getattr(self, '_factory_status_received', False):
+    def _wait_factory_status(self, require_sn=False, expected_sn=None):
+        if (getattr(self, '_factory_status_received', False)
+                and (not require_sn or getattr(self, '_factory_sn_received', False))
+                and (expected_sn is None or self.tf_sn == expected_sn)):
             return True
-        for _ in range(60):
+        for _ in range(FACTORY_STATUS_TIMEOUT_MS // 50):
             packet = self._read_uart_packet(control=True)
             while packet is not None:
+                detail = self._device_error_text(packet, FACTORY_MODE, 0)
+                if detail is not None:
+                    raise RuntimeError('camera factory operation failed: ' + detail)
                 try:
                     if self._apply_factory_status(packet):
-                        return True
+                        if (not require_sn or getattr(self, '_factory_sn_received', False)):
+                            if expected_sn is None or self.tf_sn == expected_sn:
+                                return True
                 except (ValueError, UnicodeError) as error:
                     print('工厂状态解析失败:', error)
                 packet = self._read_uart_packet(control=True)
             time.sleep_ms(50)
         return False
 
+    def _require_factory_mode(self):
+        if not self.connected:
+            raise RuntimeError('camera is not connected')
+        if self.mode != FACTORY_MODE:
+            raise RuntimeError('call factory_init() before using factory test APIs')
+
     # All public initializers use the same exit, initialization and ACK flow.
-    def mnist_init(self, _choice):
+    def mnist_init(self, _choice=1):
         return self._switch_to_initializer(MNIST_MODE, '_mnist_init', (_choice,))
 
     def cnn_mnist_init(self, _choice=1):
         return self._switch_to_initializer(CNN_MNIST_MODE, '_cnn_mnist_init', (_choice,))
 
-    def yolo_detect_init(self, _choice):
+    def yolo_detect_init(self, _choice=1):
         return self._switch_to_initializer(OBJECT_RECOGNIZATION_MODE, '_yolo_detect_init', (_choice,))
 
-    def face_detect_init(self, _choice):
+    def face_detect_init(self, _choice=1):
         return self._switch_to_initializer(FACE_DETECTION_MODE, '_face_detect_init', (_choice,))
 
-    def face_recognize_init(self, _face_num, _accuracy, _choice):
+    def face_recognize_init(self, _face_num, _accuracy, _choice=1):
         return self._switch_to_initializer(FACE_RECOGNIZATION_MODE, '_face_recognize_init', (_face_num, _accuracy, _choice))
 
-    def self_learning_classifier_init(self, _class_num, _sample_num, _threshold, _choice):
+    def self_learning_classifier_init(self, _class_num, _sample_num, _threshold, _choice=1):
+        self._validate_slc_threshold(_threshold)
         return self._switch_to_initializer(SELF_LEARNING_CLASSIFIER_MODE, '_self_learning_classifier_init', (_class_num, _sample_num, _threshold, _choice))
 
-    def qrcode_init(self, _choice):
+    def qrcode_init(self, _choice=1):
         return self._switch_to_initializer(QRCODE_MODE, '_qrcode_init', (_choice,))
 
-    def color_init(self, _choice):
+    def color_init(self, _choice=1):
         return self._switch_to_initializer(COLOE_MODE, '_color_init', (_choice,))
 
-    def guidepost_init(self, _choice):
+    def guidepost_init(self, _choice=1):
         return self._switch_to_initializer(GUIDEPOST_MODE, '_guidepost_init', (_choice,))
 
-    def kmodel_init(self, _choice, _komodel_path, width, height):
+    def kmodel_init(self, _choice=1, _komodel_path=None, width=None, height=None):
         return self._switch_to_initializer(KPU_MODEL_MODE, '_kmodel_init', (_choice, _komodel_path, width, height))
 
-    def track_init(self, _choice):
+    def track_init(self, _choice=1):
         return self._switch_to_initializer(TRACK_MODE, '_track_init', (_choice,))
 
-    def color_statistics_init(self, _choice):
+    def color_statistics_init(self, _choice=1):
         return self._switch_to_initializer(COLOR_STATISTICS_MODE, '_color_statistics_init', (_choice,))
 
-    def color_extracto_init(self, _choice):
+    def color_extracto_init(self, _choice=1):
         return self._switch_to_initializer(COLOR_EXTRACTO_MODE, '_color_extracto_init', (_choice,))
 
-    def apriltag_init(self, _choice):
+    def apriltag_init(self, _choice=1):
         return self._switch_to_initializer(APRILTAG_MODE, '_apriltag_init', (_choice,))
 
-    def kmodel_yolo_init(self, _choice, _komodel_path, width, height, anchors):
+    def kmodel_yolo_init(
+        self, _choice=1, _komodel_path=None, width=None, height=None, anchors=None
+    ):
         return self._switch_to_initializer(KPU_YOLO_MODEL_MODE, '_kmodel_yolo_init', (_choice, _komodel_path, width, height, anchors))
 
     def canvas_init(self):
@@ -517,32 +568,84 @@ class SmartCamera:
 
     def factory_init(self):
         return self._switch_to_initializer(FACTORY_MODE, '_factory_init', ())
-    
+
     @_control_operation
     def factory_lcd(self):
+        self._require_factory_mode()
         AI_Uart_CMD(self.uart, 0x01, 0x01, FACTORY_MODE, [0x02])
-        time.sleep(1) 
-    
+        time.sleep_ms(FACTORY_LCD_TEST_MS)
+
     @_control_operation
     def factory_sensor(self):
+        self._require_factory_mode()
         AI_Uart_CMD(self.uart, 0x01, 0x01, FACTORY_MODE, [0x03])
-        time.sleep(1)  
-    
+        # The camera keeps displaying live sensor frames until factory mode exits.
+
     @_control_operation
     def factory_rgb(self,r=0,g=0,b=0):
-        AI_Uart_CMD(self.uart, 0x01, 0x01, FACTORY_MODE, [0x04,int(r),int(g),int(b)])
-        time.sleep(1)
-    
+        self._require_factory_mode()
+        values = (r, g, b)
+        if any(type(value) not in (int, bool) or not 0 <= int(value) <= 255
+               for value in values):
+            raise ValueError('RGB values must be bytes')
+        AI_Uart_CMD(self.uart, 0x01, 0x01, FACTORY_MODE,
+                    [0x04, int(r), int(g), int(b)])
+        time.sleep_ms(20)
+
     @_control_operation
     def factory_light(self,light=1):
+        self._require_factory_mode()
+        if type(light) not in (int, bool) or int(light) not in (0, 1):
+            raise ValueError('light must be 0 or 1')
+        AI_Uart_CMD(self.uart, 0x01, 0x01, 0xFA, [0x04, int(light)])
+
+    @_control_operation
+    def factory_led_test(self):
+        self._require_factory_mode()
         AI_Uart_CMD(self.uart, 0x01, 0x01, FACTORY_MODE, [0x05])
-        time.sleep(1)   
-    
+        time.sleep_ms(FACTORY_LED_TEST_MS)
+
     @_control_operation
     def factory_write_sn(self,sn='sn'):
+        self._require_factory_mode()
+        if not isinstance(sn, str):
+            raise TypeError('SN must be a string')
+        if '\r' in sn or '\n' in sn:
+            raise ValueError('SN cannot contain a line break')
         _str = str([sn])
+        if len(_str.encode('utf-8')) > 255:
+            raise ValueError('SN is too long for the camera UART frame')
+        self._factory_sn_received = False
         AI_Uart_CMD_String(uart=self.uart, cmd=FACTORY_MODE, cmd_type=0x01, str_buf=_str)
-        time.sleep(1)
+        if not self._wait_factory_status(require_sn=True, expected_sn=sn):
+            raise RuntimeError('camera did not confirm the written SN')
+        return self.tf_sn
+
+    @_control_operation
+    def factory_status(self):
+        """Read a fresh factory status frame and return button, SD and SN data."""
+        self._require_factory_mode()
+        self._factory_status_received = False
+        self._factory_sn_received = False
+        if not self._wait_factory_status(require_sn=True):
+            raise RuntimeError('factory status and SN reply timed out')
+        return {
+            'button_a': self.a_status,
+            'button_b': self.b_status,
+            'sd': self.tf_status,
+            'sn': self.tf_sn,
+        }
+
+    @_control_operation
+    def sn_read(self):
+        """Read the SN from a fresh factory status frame."""
+        self._require_factory_mode()
+        self._factory_sn_received = False
+        if not self._wait_factory_status(require_sn=True):
+            raise RuntimeError('camera SN read timed out')
+        return self.tf_sn
+
+    factory_read_sn = sn_read
 
     def thread_listen(self):
         self._task = TASK(func=self.uart_thread,sec=0.01)
@@ -600,6 +703,12 @@ class SmartCamera:
             return MODE[mode]
         return extra.get(mode, str(mode))
 
+    @staticmethod
+    def _validate_slc_threshold(threshold):
+        if (not isinstance(threshold, (int, float)) or not 0 <= threshold <= 25.5
+                or abs(round(threshold * 10) - threshold * 10) > 0.00001):
+            raise ValueError("self learning threshold must be 0..25.5 in steps of 0.1")
+
     def _prepare_mode_init(self, mode, choice):
         if not isinstance(mode, int) or mode not in self._MODE_INITIALIZERS:
             raise ValueError("unsupported camera mode: " + str(mode))
@@ -617,6 +726,7 @@ class SmartCamera:
         elif mode == SELF_LEARNING_CLASSIFIER_MODE:
             parameters = getattr(self, "slc_parameter", (3, 15, 11, 1))
             count, samples, threshold = parameters[:3]
+            self._validate_slc_threshold(threshold)
             if (not isinstance(count, int) or not 1 <= count <= 255
                     or not isinstance(samples, int) or not 1 <= samples <= 255):
                 raise ValueError("invalid self learning parameters")
@@ -645,6 +755,8 @@ class SmartCamera:
         return method, args
 
     def _invalidate_mode_objects(self):
+        self._result_updated_at = None
+        self._qr_chunks = None
         for attribute in self._MODE_OBJECTS.values():
             model = getattr(self, attribute, None)
             if model is not None:
@@ -678,7 +790,7 @@ class SmartCamera:
         print("[K210 error]", message)
         return message or "unspecified device error"
 
-    def switcher_mode(self, mode, choice):
+    def switcher_mode(self, mode, choice=1):
         method, args = self._prepare_mode_init(mode, choice)
         return self._switch_to_initializer(mode, method, args)
 
@@ -701,6 +813,26 @@ class SmartCamera:
                     return True
                 time.sleep_ms(50)
         return False
+
+    def _query_canvas_support(self, pending):
+        # Older camera firmware ignores this optional query.  A nonce prevents
+        # an earlier reply from being mistaken for the current response.
+        nonce = self._next_mode_nonce()
+        AI_Uart_CMD(self.uart, 0x01, 0x01, 0xF9, [1, nonce])
+        for _ in range(20):
+            for _ in range(16):
+                if len(pending) >= 32:
+                    return None
+                packet = self._read_uart_packet(control=True)
+                if packet is None:
+                    break
+                if (len(packet) >= 12 and packet[2] == 0x01 and packet[3] == 0x01
+                        and packet[4] == 0xF9 and packet[5] == 1
+                        and packet[6] in (0, 1) and packet[7] == nonce):
+                    return bool(packet[6])
+                pending.append(packet)
+            time.sleep_ms(50)
+        return None
 
     def _wait_mode_init(self, mode):
         nonce = self._next_mode_nonce()
@@ -740,7 +872,60 @@ class SmartCamera:
             self._control_guard.release()
             raise RuntimeError("camera control is busy")
         self.lock = True
+        # Probe before invalidating the existing model or sending mode exit.
+        # An unanswered query while a model is active must not stop it.
+        if mode == DEFAULT_MODE and self.connected:
+            pending = []
+            try:
+                # Hold the TX guard while blocking mode writes: a request that
+                # passed its model lock check must not race the capability query.
+                attribute = self._MODE_OBJECTS.get(self.mode)
+                model = getattr(self, attribute, None) if attribute else None
+                paused = False
+                try:
+                    self._uart_tx_guard.acquire()
+                    try:
+                        previous_model_lock = getattr(model, 'lock', None) if model is not None else None
+                        paused = True
+                        if model is not None:
+                            model.lock = True
+                        self._mode_uart_paused = True
+                    finally:
+                        self._uart_tx_guard.release()
+                    support = self._query_canvas_support(pending)
+                finally:
+                    if paused:
+                        self._uart_tx_guard.acquire()
+                        try:
+                            self._mode_uart_paused = False
+                            if model is not None:
+                                model.lock = previous_model_lock
+                        finally:
+                            self._uart_tx_guard.release()
+                if support is False:
+                    raise RuntimeError("canvas unavailable on this camera")
+                if support is None and self.mode != DEFAULT_MODE:
+                    raise RuntimeError("canvas support not confirmed; current mode retained")
+            except BaseException:
+                # Block the timer from reading later frames until the frames
+                # consumed by the probe have been dispatched in order.
+                try:
+                    self._uart_guard.acquire()
+                    try:
+                        self.lock = False
+                        for packet in pending:
+                            try:
+                                self._dispatch_uart_packet(packet)
+                            except Exception as error:
+                                print('[camera capability packet]', error)
+                    finally:
+                        self._uart_guard.release()
+                finally:
+                    self.lock = False
+                    self._control_guard.release()
+                raise
         self.last_error = None
+        self.last_error_mode = None
         try:
             self._invalidate_mode_uart()
             attribute = self._MODE_OBJECTS.get(self.mode)
@@ -781,10 +966,10 @@ class SmartCamera:
                 target_model.lock = False
             self.connected = True
             self.last_error = None
+            self.last_error_mode = None
             if mode == FACTORY_MODE:
-                if not self._wait_factory_status():
-                    self.last_error = 'factory status timed out'
-                    print('等待摄像头工厂状态超时')
+                if not self._wait_factory_status(require_sn=True):
+                    raise RuntimeError('factory status and SN reply timed out')
             else:
                 time.sleep(1)
             print("当前模式:", self._mode_name(self.mode))
@@ -799,6 +984,8 @@ class SmartCamera:
             self._control_guard.release()
 
     def uart_thread(self):
+        if not self.lock:
+            self._expire_result()
         gc.collect()
         for _ in range(32):
             if self.lock or not self.connected:
@@ -808,7 +995,70 @@ class SmartCamera:
                 return
             self._dispatch_uart_packet(packet)
 
+    _RESULT_COMMANDS = {2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 3, 8: 3,
+                        9: 3, 10: 2, 11: 3, 12: 2, 13: 2, 14: 2,
+                        15: 2, 16: 3, 17: 2}
+
+    def _expire_result(self):
+        updated = getattr(self, '_result_updated_at', None)
+        timeout = getattr(self, 'result_timeout_ms', RESULT_TIMEOUT_MS)
+        if updated is None or timeout is None or time.ticks_diff(time.ticks_ms(), updated) < timeout:
+            return
+        self._clear_result()
+
+    def _clear_result(self):
+        attribute = self._MODE_OBJECTS.get(self.mode)
+        model = getattr(self, attribute, None) if attribute else None
+        if model is not None:
+            for field in ('id', 'info', 'x', 'y', 'cx', 'cy', 'w', 'h', 'pixels',
+                          'count', 'code', 'L', 'A', 'B', 'tag_family', 'tag_id', 'result'):
+                if hasattr(model, field):
+                    setattr(model, field, None)
+            if hasattr(model, 'max_score'):
+                model.max_score = None if self.mode == SELF_LEARNING_CLASSIFIER_MODE else 0
+            if self.mode == FACE_DETECTION_MODE:
+                model.face_num = 0
+            if hasattr(model, 'objnum'):
+                model.objnum = 0
+            if self.mode == COLOR_STATISTICS_MODE:
+                model.row_data1 = [None] * 5
+                model.row_data2 = [None] * 5
+                model.row_data3 = [None] * 5
+                model.data = [model.row_data1, model.row_data2, model.row_data3]
+                model.line_get_regression_data = [None] * 8
+            if self.mode == COLOR_EXTRACTO_MODE:
+                model.LAB_Data = [None, None, None]
+        self._qr_chunks = None
+        self._result_updated_at = None
+
     def _dispatch_uart_packet(self, CMD):
+        if CMD is None or len(CMD) < 12:
+            return
+        # Control errors use command 1 independently of the active mode.
+        if len(CMD) >= 22 and CMD[2] in (0x02, 0x03) and CMD[3] == 0x01 and CMD[4] == 0xFB:
+            self._apply_uart_packet(CMD)
+            return
+        if self.lock or CMD[3] != self.mode:
+            return
+        variable_modes = (QRCODE_MODE, TRACK_MODE, COLOR_STATISTICS_MODE,
+                          COLOR_EXTRACTO_MODE, APRILTAG_MODE)
+        if CMD[4] == self._RESULT_COMMANDS.get(self.mode):
+            valid_type = (CMD[2] == 1 and (self.mode not in variable_modes or CMD[5] == 0xff)
+                          or CMD[2] in (2, 3) and self.mode in variable_modes)
+        elif self.mode == QRCODE_MODE and CMD[4] == 4:
+            valid_type = (self.mode == QRCODE_MODE and CMD[4] == 4 and CMD[2] in (2, 3))
+        else:
+            if self.mode == TRACK_MODE:
+                return
+            self._apply_uart_packet(CMD)
+            return
+        if not valid_type:
+            return
+        self._apply_uart_packet(CMD)
+        if valid_type and (self.mode != QRCODE_MODE or getattr(self, '_qr_chunks', None) is None):
+            self._result_updated_at = time.ticks_ms()
+
+    def _apply_uart_packet(self, CMD):
         if DEBUG:
             print(CMD)
             print("===CMD===")          
@@ -817,6 +1067,9 @@ class SmartCamera:
             message = bytes(CMD[21:-1]).decode("utf-8", "ignore")
             print("[K210 error mode %d]" % CMD[5], message)
             self.last_error = message or "unspecified device error"
+            self.last_error_mode = CMD[5]
+            if CMD[5] == self.mode and CMD[6] == 0:
+                self._clear_result()
             return
         if(self.lock==False):
             if(CMD==None):
@@ -880,7 +1133,11 @@ class SmartCamera:
                         if(CMD[5]==0xff):
                             self.slc.id,self.slc.max_score = None,None
                         else:
-                            self.slc.id,self.slc.max_score = CMD[5],CMD[6]/10
+                            distance = CMD[6] / 10
+                            if distance <= self.slc.threshold:
+                                self.slc.id,self.slc.max_score = CMD[5],distance
+                            else:
+                                self.slc.id,self.slc.max_score = None,None
                     elif(CMD[2] in (0x02, 0x03)):
                         pass
                 else:

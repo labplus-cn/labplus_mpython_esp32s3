@@ -1,5 +1,6 @@
 import gc
 import _thread
+import time
 from time import sleep,sleep_ms
 
 AI ={
@@ -58,6 +59,10 @@ MODE=['保留','默认','数字识别','物体识别','人脸检测','人脸识�
 
 DEBUG = False  # 是否开启调试模式
 MAX_BUF_SIZE = 1024  # 缓冲区最大字节数
+UART_PARTIAL_TIMEOUT_MS = 1000  # Maximum idle time while waiting for a frame
+UART_PARTIAL_MAX_MS = 3000      # Bound waiting even if later frames keep arriving
+UART_RESYNC_QUIET_MS = 100
+UART_RESYNC_MAX_MS = 1000
 
 def CheckCode(tmp):
     sum = 0
@@ -78,13 +83,49 @@ def uart_handle(uart, rx_state=None):
             _uart_compat_buffer = [bytearray()]
         rx_state = _uart_compat_buffer
 
+    if len(rx_state) < 2:
+        rx_state.append(None)
+    if len(rx_state) < 3:
+        rx_state.append(None)
+    if len(rx_state) < 4:
+        rx_state.append(None)
     rx_buf = rx_state[0]
+    now = time.ticks_ms()
+    if rx_state[3] is not None:
+        pending = uart.any()
+        if pending:
+            if uart.read(min(pending, MAX_BUF_SIZE)):
+                rx_state[1] = now
+        rx_state[0] = bytearray()
+        if ((rx_state[1] is not None and time.ticks_diff(now, rx_state[1]) >= UART_RESYNC_QUIET_MS)
+                or time.ticks_diff(now, rx_state[3]) >= UART_RESYNC_MAX_MS):
+            rx_state[3] = None
+        return None
+    if not rx_buf:
+        rx_state[1] = None
+        rx_state[2] = None
     pending = uart.any()
     available = MAX_BUF_SIZE - len(rx_buf)
     if pending and available > 0:
         data = uart.read(min(pending, available))
         if data:
             rx_buf.extend(data)
+            rx_state[1] = now
+
+    if rx_buf and rx_state[1] is None:
+        rx_state[1] = now
+
+    def partial_expired():
+        if rx_state[2] is None:
+            rx_state[2] = now
+        return (time.ticks_diff(now, rx_state[1]) >= UART_PARTIAL_TIMEOUT_MS
+                or time.ticks_diff(now, rx_state[2]) >= UART_PARTIAL_MAX_MS)
+
+    def discard_frame():
+        rx_state[0] = bytearray()
+        rx_state[2] = None
+        rx_state[3] = now
+        print('[UART] discarded damaged frame')
 
     while len(rx_buf) >= 2:
         head = 0
@@ -94,32 +135,42 @@ def uart_handle(uart, rx_state=None):
             head += 1
         if head + 1 >= len(rx_buf):
             rx_state[0] = rx_buf[-1:] if rx_buf[-1] == 0xBB else bytearray()
+            rx_state[2] = None
             return None
         if head:
             rx_buf = rx_buf[head:]
             rx_state[0] = rx_buf
+            rx_state[2] = None
         if len(rx_buf) < 3:
+            if partial_expired():
+                discard_frame()
+                return None
             return None
         if rx_buf[2] == 0x01:
             size = 12
         elif rx_buf[2] in (0x02, 0x03):
             if len(rx_buf) < 21:
+                if partial_expired():
+                    discard_frame()
+                    return None
                 return None
             size = 22 + rx_buf[20]
         else:
-            rx_buf = rx_buf[1:]
-            rx_state[0] = rx_buf
-            continue
+            discard_frame()
+            return None
         if len(rx_buf) < size:
+            if partial_expired():
+                discard_frame()
+                return None
             return None
         if ((rx_buf[2] == 0x01 and CheckCode(rx_buf[:11]) != rx_buf[11])
                 or (rx_buf[2] == 0x02 and rx_buf[size - 1] != 0xAB)
                 or (rx_buf[2] == 0x03 and CheckCode(rx_buf[:size - 1]) != rx_buf[size - 1])):
-            rx_buf = rx_buf[1:]
-            rx_state[0] = rx_buf
-            continue
+            discard_frame()
+            return None
         packet = rx_buf[:size]
         rx_state[0] = rx_buf[size:]
+        rx_state[2] = None
         return packet
     return None
 

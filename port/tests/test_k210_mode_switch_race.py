@@ -16,7 +16,8 @@ def load_camera():
     namespace = {
         "Pin": SimpleNamespace(P15=15, P16=16),
         "_thread": SimpleNamespace(allocate_lock=threading.Lock),
-        "time": SimpleNamespace(sleep=lambda _: None, sleep_ms=lambda _: None),
+        "time": SimpleNamespace(sleep=lambda _: None, sleep_ms=lambda _: None,
+                                ticks_ms=lambda: 0, ticks_diff=lambda a, b: a - b),
         "gc": SimpleNamespace(collect=lambda: None),
     }
     for node in ast.parse(PUBLIC.read_text(encoding="utf-8")).body:

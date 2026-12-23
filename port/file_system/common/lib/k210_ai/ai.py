@@ -2,7 +2,7 @@ import time
 from k210_ai.public import *
 import gc
 
-OBJ_TYPE = ['飞机','自行车','鸟','船','瓶子','公交车','汽车','猫','椅子','奶牛','餐桌','狗','屋子','摩托','人','盆栽','羊','沙发','火车','电视']
+OBJ_TYPE = ['飞机','自行车','鸟','船','瓶子','公交车','汽车','猫','椅子','奶牛','餐桌','狗','马','摩托','人','盆栽','羊','沙发','火车','电视']
 
 
 class MNIST(object):
@@ -105,8 +105,9 @@ class Face_recogization(object):
 
 class Self_learning_classfier(object):
     """ maix自学习分类"""
-    def __init__(self, uart=None, class_num=1, sample_num=5, choice=1):
+    def __init__(self, uart=None, class_num=1, sample_num=5, choice=1, threshold=6):
         self.uart = uart
+        self.threshold = threshold
         self.class_num = class_num
         self.sample_num = sample_num
         self.choice = choice
@@ -114,7 +115,7 @@ class Self_learning_classfier(object):
         self.max_score = None
         self._task = None
         self.lock = False
-        AI_Uart_CMD(self.uart, 0x01, AI['self_learn'][0], AI['self_learn'][1], cmd_data=[self.class_num,self.sample_num,self.choice])
+        AI_Uart_CMD(self.uart, 0x01, AI['self_learn'][0], AI['self_learn'][1], cmd_data=[self.class_num,self.sample_num,self.choice,int(round(self.threshold * 10)),0xA5])
         time.sleep(0.5)
         
     def add_class_img(self):
@@ -283,8 +284,6 @@ class Track(object):
                 pass
     
     def set_up(self,threshold,area_threshold):
-        self.threshold = threshold
-        self.area_threshold = area_threshold
         _str=''
         list_len=len(threshold)
         for i in range(list_len):
@@ -294,6 +293,8 @@ class Track(object):
                 list_len = list_len -1
         _str = _str + str(area_threshold)
         AI_Uart_CMD_String(uart=self.uart, cmd=AI['track'][0], cmd_type=AI['track'][3], cmd_data=[int(list_len),0,0], str_buf=_str)
+        self.threshold = threshold
+        self.area_threshold = area_threshold
         time.sleep_ms(50)
 
     
@@ -326,15 +327,15 @@ class Color_Statistics(object):
                 pass
 
     def set_img_grayscale_threshold(self, img_grayscale_threshold):
-        self.img_grayscale_threshold = img_grayscale_threshold
         # print(img_grayscale_threshold)
         AI_Uart_CMD(self.uart, 0x01, AI['color_statistics'][0], AI['color_statistics'][3], cmd_data=[img_grayscale_threshold[0],img_grayscale_threshold[1],0])
+        self.img_grayscale_threshold = img_grayscale_threshold
         time.sleep_ms(50)
 
     def set_line_grayscale_threshold(self, line_grayscale_threshold):
-        self.line_grayscale_threshold = line_grayscale_threshold
         # print(line_grayscale_threshold)
         AI_Uart_CMD(self.uart, 0x01, AI['color_statistics'][0], AI['color_statistics'][4], cmd_data=[line_grayscale_threshold[0],line_grayscale_threshold[1],0])
+        self.line_grayscale_threshold = line_grayscale_threshold
         time.sleep_ms(50)
   
     
@@ -386,6 +387,6 @@ class Apriltag(object):
                 pass
 
     def set_tag_families(self, tag_families):
-        self.tag_families = tag_families
         AI_Uart_CMD(self.uart, 0x01, AI['apriltag'][0], AI['apriltag'][3], cmd_data=[tag_families,0,0])
+        self.tag_families = tag_families
         time.sleep_ms(50)
