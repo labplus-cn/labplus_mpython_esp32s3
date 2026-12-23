@@ -12,6 +12,7 @@ AI_HANDSHAKE_RETRIES = 360    # 360 x 150 ms ~= 54 seconds
 MODE_INIT_ACK_RETRIES = 1080  # 1080 x 50 ms ~= 54 seconds
 RESULT_TIMEOUT_MS = 3000     # Age since the last complete recognition result
 FACTORY_STATUS_TIMEOUT_MS = 3000
+SN_READ_TIMEOUT_MS = 10000
 FACTORY_LCD_TEST_MS = 6100
 FACTORY_LED_TEST_MS = 3200
 
@@ -638,12 +639,53 @@ class SmartCamera:
 
     @_control_operation
     def sn_read(self):
-        """Read the SN from a fresh factory status frame."""
-        self._require_factory_mode()
-        self._factory_sn_received = False
-        if not self._wait_factory_status(require_sn=True):
-            raise RuntimeError('camera SN read timed out')
-        return self.tf_sn
+        """Read the camera SN without changing its current operating mode."""
+        if not self.connected:
+            raise RuntimeError('camera is not connected')
+        if self.mode == FACTORY_MODE:
+            # Retain compatibility with cameras that only send factory status.
+            self._factory_sn_received = False
+            if not self._wait_factory_status(require_sn=True):
+                raise RuntimeError('camera SN read timed out')
+            return self.tf_sn
+
+        token = (getattr(self, '_sn_query_token', time.ticks_ms()) + 1) & 0xffffff
+        self._sn_query_token = token
+        token_bytes = [token & 0xff, (token >> 8) & 0xff, (token >> 16) & 0xff]
+        AI_Uart_CMD(self.uart, 0x01, 0x01, 0xF8, token_bytes)
+        started = time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), started) < SN_READ_TIMEOUT_MS:
+            # Bound each batch so a stream of recognition results cannot starve
+            # timeout checks. Dispatch those results while holding the RX guard.
+            for _ in range(32):
+                packet = self._read_uart_packet(control=True)
+                if packet is None:
+                    break
+                if (len(packet) >= 22 and packet[2] == 0x03 and packet[3] == 0x01
+                        and packet[4] == 0xF8):
+                    if list(packet[5:8]) != token_bytes:
+                        continue
+                    try:
+                        payload = bytes(packet[21:-1]).decode('utf-8', 'strict')
+                    except UnicodeError:
+                        raise RuntimeError('invalid camera SN response')
+                    if packet[8] == 0:
+                        raise RuntimeError('camera SN read failed: ' + payload)
+                    if packet[8] != 1:
+                        raise RuntimeError('invalid camera SN response')
+                    self.tf_sn = payload
+                    return payload
+                self._uart_guard.acquire()
+                try:
+                    self.lock = False
+                    try:
+                        self._dispatch_uart_packet(packet)
+                    finally:
+                        self.lock = True
+                finally:
+                    self._uart_guard.release()
+            time.sleep_ms(20)
+        raise RuntimeError('camera SN read timed out; update camera firmware or retry')
 
     factory_read_sn = sn_read
 

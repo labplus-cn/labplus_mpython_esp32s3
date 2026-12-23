@@ -12,6 +12,9 @@ DATA_DETECTION = ONLINE
 FACE_NO_FACE = 0
 FACE_UNREGISTERED = 1
 FACE_REGISTERED = 2
+FACE_DATA_USER = 0
+FACE_DATA_BUILTIN = 1
+FACE_DATA_BOTH = 2
 _WORKSPACE_MARKER = 0xC7
 
 
@@ -21,12 +24,21 @@ def _check_workspace(workspace):
     return workspace
 
 
+def _check_face_source(face_source):
+    if type(face_source) is not int or face_source not in (
+            FACE_DATA_USER, FACE_DATA_BUILTIN, FACE_DATA_BOTH):
+        raise ValueError('face_source must be FACE_DATA_USER, FACE_DATA_BUILTIN or FACE_DATA_BOTH')
+    return face_source
+
+
 class _WorkspaceUART:
-    """Add the workspace to the existing model's initialization frame."""
-    def __init__(self, uart, mode, workspace):
+    """Add workspace and optional face source to an initialization frame."""
+    def __init__(self, uart, mode, workspace, face_source=None):
         self._uart = uart
         self._mode = mode
         self._workspace = _check_workspace(workspace)
+        self._face_source = (None if face_source is None
+                             else _check_face_source(face_source))
 
     def write(self, data):
         if (len(data) == 14 and data[0] == 0xAA and data[1] == 0xBB
@@ -34,6 +46,8 @@ class _WorkspaceUART:
             packet = bytearray(data)
             packet[10] = _WORKSPACE_MARKER
             packet[11] = self._workspace
+            if self._mode == 5 and self._face_source is not None:
+                packet[12] = self._face_source
             packet[13] = sum(packet[:13]) & 0xff
             data = bytes(packet)
         return self._uart.write(data)
@@ -57,16 +71,41 @@ class _WorkspaceColor(_base.Color_recognization):
         return super().add_color(num)
 
 
+class _WorkspaceFaceRecognition:
+    def __init__(self, uart, face_num, accuracy, choice, face_source):
+        object.__setattr__(self, 'face_source', _check_face_source(face_source))
+        object.__setattr__(self, 'status', None)
+        object.__setattr__(self, 'source', None)
+        object.__setattr__(self, '_model', _base.Face_recogization(
+            uart, face_num=face_num, accuracy=accuracy, choice=choice))
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
+
+    def __setattr__(self, name, value):
+        if name in ('face_source', 'status', 'source', '_model'):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._model, name, value)
+
+    def add_face(self):
+        if self.face_source == FACE_DATA_BUILTIN:
+            raise RuntimeError('built-in face database is read-only')
+        return self._model.add_face()
+
+
 class XCardCamera(_base.SmartCamera):
-    """复用现有串口和模式管理，增加作品数据选择及人脸三态。"""
+    """复用串口和模式管理，增加作品数据区及人脸数据来源选择。"""
 
     def __init__(self, rx=_base.Pin.P15, tx=_base.Pin.P16):
         self.xcard_protocol_supported = False
+        self.face_source_supported = False
         super().__init__(rx=rx, tx=tx)
 
     def _wait_for_ai_init_locked(self):
         # Reconnection may reach a different camera: discard the old capability.
         self.xcard_protocol_supported = False
+        self.face_source_supported = False
         return super()._wait_for_ai_init_locked()
 
     def wait_for_ai_init(self):
@@ -82,6 +121,7 @@ class XCardCamera(_base.SmartCamera):
             self._control_guard.release()
             raise RuntimeError('camera control is busy')
         self.lock = True
+        self.face_source_supported = False
         try:
             nonce = self._next_mode_nonce()
             for _ in range(3):
@@ -92,6 +132,7 @@ class XCardCamera(_base.SmartCamera):
                         if (len(packet) >= 12 and packet[2] == 1 and packet[3] == 1
                                 and packet[4] == 0xF9 and packet[5] == 2
                                 and packet[7] == nonce):
+                            self.face_source_supported = len(packet) > 8 and packet[8] == 1
                             return packet[6] == 1
                         packet = self._read_uart_packet(control=True)
                     _base.time.sleep_ms(50)
@@ -111,24 +152,50 @@ class XCardCamera(_base.SmartCamera):
     def _workspace_uart(self, mode, workspace):
         return _WorkspaceUART(self._mode_uart(), mode, workspace)
 
-    def _face_workspace_init(self, count, accuracy, choice, workspace):
+    def _face_workspace_init(self, count, accuracy, choice, workspace, face_source):
         self._require_xcard_protocol()
-        model = _base.Face_recogization(self._workspace_uart(5, workspace),
-                                        face_num=count, accuracy=accuracy, choice=choice)
-        model.status = None
+        face_source = _check_face_source(face_source)
+        if workspace == OFFLINE and face_source == FACE_DATA_BOTH:
+            raise ValueError('offline face recognition must select one data source')
+        if face_source != FACE_DATA_USER and not getattr(self, 'face_source_supported', False):
+            raise RuntimeError('camera face data-source protocol not confirmed; update camera firmware')
+        model = _WorkspaceFaceRecognition(
+            self._workspace_uart(5, workspace, face_source),
+            face_num=count, accuracy=accuracy, choice=choice, face_source=face_source)
         self._store_mode_object('fcr', model)
         self.mode = 5
-        self._face_parameters = (count, accuracy)
+        self._face_parameters = (count, accuracy, workspace, face_source)
 
-    def face_recognize_init(self, face_num=2, accuracy=80, choice=1, workspace=ONLINE):
+    def face_recognize_init(self, face_num=2, accuracy=80, choice=1,
+                            workspace=ONLINE, face_source=FACE_DATA_USER):
         _check_workspace(workspace)
+        _check_face_source(face_source)
+        if workspace == OFFLINE and face_source == FACE_DATA_BOTH:
+            raise ValueError('offline face recognition must select FACE_DATA_USER or FACE_DATA_BUILTIN')
         self._require_xcard_protocol()
         if not isinstance(face_num, int) or not 1 <= face_num <= 2:
             raise ValueError('face_num must be 1 or 2')
         if not isinstance(accuracy, int) or not 0 <= accuracy <= 100:
             raise ValueError('accuracy must be between 0 and 100')
+        if face_source != FACE_DATA_USER and not getattr(self, 'face_source_supported', False):
+            raise RuntimeError('camera face data-source protocol not confirmed; update camera firmware')
         return self._switch_to_initializer(5, '_face_workspace_init',
-                                           (face_num, accuracy, choice, workspace))
+                                           (face_num, accuracy, choice, workspace, face_source))
+
+    def _prepare_mode_init(self, mode, choice):
+        if mode == 5:
+            count, accuracy, workspace, face_source = getattr(
+                self, '_face_parameters', (2, 80, ONLINE, FACE_DATA_USER))
+            if type(count) is not int or not 1 <= count <= 2:
+                raise ValueError('face_num must be 1 or 2')
+            if type(accuracy) is not int or not 0 <= accuracy <= 100:
+                raise ValueError('accuracy must be between 0 and 100')
+            _check_workspace(workspace)
+            _check_face_source(face_source)
+            if workspace == OFFLINE and face_source == FACE_DATA_BOTH:
+                raise ValueError('offline face recognition must select FACE_DATA_USER or FACE_DATA_BUILTIN')
+            return '_face_workspace_init', (count, accuracy, choice, workspace, face_source)
+        return super()._prepare_mode_init(mode, choice)
 
     def _color_workspace_init(self, choice, workspace):
         self._require_xcard_protocol()
@@ -192,6 +259,12 @@ class XCardCamera(_base.SmartCamera):
             self.fcr.id = packet[6] if status == FACE_REGISTERED else None
             self.fcr.max_score = (packet[7] / 100 if status == FACE_REGISTERED
                                   else packet[6] / 100 if status == FACE_UNREGISTERED else None)
+            source = packet[8] if status == FACE_REGISTERED and len(packet) > 8 else FACE_DATA_USER
+            if status == FACE_REGISTERED and source not in (FACE_DATA_USER, FACE_DATA_BUILTIN):
+                self._clear_result()
+                return
+            self.fcr.source = (source if status == FACE_REGISTERED
+                               and self.fcr.face_source == FACE_DATA_BOTH else None)
             return
         if (not self.lock and packet is not None and len(packet) >= 12
                 and packet[2] == 1 and self.mode == 6
@@ -205,6 +278,7 @@ class XCardCamera(_base.SmartCamera):
         super()._clear_result()
         if model is not None:
             model.status = None
+            model.source = None
 
     def stop(self):
         """退出识别并释放摄像头运行资源，保留摄像头数据。"""

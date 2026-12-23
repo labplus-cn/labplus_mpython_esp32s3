@@ -11,22 +11,27 @@
 
 配套摄像头只有一个，`choice` 由驱动内部默认，不需要在作品代码里设置。
 
-## 工厂测试接口
+## 读取摄像头 SN
 
-工厂接口由 `XCardCamera` 继承提供。先调用 `camera.factory_init()` 进入工厂模式；成功返回表示主控已收到摄像头状态和 SN 帧。接口如下：
+`camera.sn_read()` 可在连接成功后直接调用，返回摄像头 Flash 中的 SN 字符串；当前识别模式不因读取而切换。摄像头未写入 SN 时返回空字符串 `''`。需要将 XCard 版 K210 固件和乐动掌控 2.0 的 `smartcamera_new.py` / `xcard_camera.py` 更新为配套版本；旧版摄像头固件不支持此读取请求，调用会超时并抛出异常。
 
-| 调用 | 行为与返回 |
-| --- | --- |
-| `camera.factory_status()` | 等待新状态帧，返回含 `button_a`、`button_b`、`sd`、`sn` 的字典；状态值为 `0` 或 `1`，`sn` 为字符串。 |
-| `camera.sn_read()` | 等待新状态帧并返回 SN 字符串；也可使用别名 `factory_read_sn()`。 |
-| `camera.factory_write_sn('SN-001')` | 写入 Flash 并等待摄像头回传相同 SN，成功时返回该字符串；超时或摄像头报错会抛出异常。 |
-| `camera.factory_lcd()` | 运行完整 LCD 色块测试，约 6 秒后返回。 |
-| `camera.factory_sensor()` | 开始实时摄像头预览；退出工厂模式后停止。 |
-| `camera.factory_light(0)` / `camera.factory_light(1)` | 关闭 / 打开板载 LED。 |
-| `camera.factory_led_test()` | 运行摄像头端 LED 闪测，约 3 秒后返回。 |
-| `camera.factory_rgb(...)` | XCard 没有 RGB LED，调用会抛出 `RuntimeError`。 |
+```python
+from mpython import *
+from xcard_camera import XCardCamera
 
-除 `factory_init()` 外，其余工厂测试接口要求当前仍处于工厂模式。退出可调用 `camera.stop()`。
+camera = XCardCamera(tx=Pin.P1, rx=Pin.P0)
+if not camera.connected:
+    raise RuntimeError('摄像头连接失败：' + str(camera.last_error))
+
+sn = camera.sn_read()
+print('摄像头 SN:', sn)
+```
+
+摄像头正在采集或训练等耗时操作时，可能不能及时处理读取请求；此时调用可能超时，可在操作完成后重试。
+
+工厂测试接口请参阅 [工厂测试接口说明](factory_test.md)。
+
+## 工作区数据选择
 
 需要在线/离线数据选择的人脸、颜色和自学习示例使用以下扩展类：
 
@@ -46,7 +51,7 @@ if not camera.xcard_protocol_supported:
 | 中文功能名称 | 主控调用接口 | 示例 | 参数与结果说明 |
 | --- | --- | --- | --- |
 | 20 类物体识别 | `yolo_detect_init()` → `yolo_detect.recognize()` | [示例](yolo_20_objects.py) | [说明](yolo_20_objects.md) |
-| 人脸识别 | `face_recognize_init(face_num, accuracy, workspace)` → `fcr.add_face()` / `fcr.recognize()` | [示例](face_recognition.py) | [说明](face_recognition.md) |
+| 人脸识别 | `face_recognize_init(face_num, accuracy, workspace, face_source)` → `fcr.add_face()` / `fcr.recognize()` | [示例](face_recognition.py) | [说明](face_recognition.md) |
 | CNN 手写数字识别 | `cnn_mnist_init()` → `cnn_mnist.recognize()` | [示例](cnn_digits.py) | [说明](cnn_digits.md) |
 | 颜色识别 | `color_init(workspace)` → `color.add_color(num)` / `color.recognize()` | [示例](color_recognition.py) | [说明](color_recognition.md) |
 | 果蔬分类接口（当前为占位模型） | `kmodel_init(_komodel_path='0xC50000', width, height)` → `kpu_model.recognize()` | [示例](fruit_classifier.py) | [说明](fruit_classifier.md) |
