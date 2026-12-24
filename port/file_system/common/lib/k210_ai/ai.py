@@ -81,7 +81,7 @@ class FACE_DETECT(object):
 
 class Face_recogization(object):
     """ maix人脸识别类"""
-    def __init__(self, uart, face_num=1, accuracy=85, choice=1):
+    def __init__(self, uart, face_num=2, accuracy=85, choice=1):
         self.uart = uart
         self.face_num = face_num
         self.accuracy = accuracy
@@ -154,7 +154,7 @@ class Color_recognization(object):
         AI_Uart_CMD(self.uart, 0x01, AI['color'][0], AI['color'][1], cmd_data=[self.choice])
         time.sleep(1)
 
-    def add_color(self, num):
+    def add_color(self, num=3):
         AI_Uart_CMD(self.uart, 0x01, AI['color'][0], AI['color'][2], cmd_data=[num])
         time.sleep_ms(50)
         

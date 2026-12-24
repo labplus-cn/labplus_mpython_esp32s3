@@ -19,6 +19,8 @@ AI = PORT / 'file_system' / 'common' / 'lib' / 'k210_ai' / 'ai.py'
 def setup_pair():
     host, camera, tx, rx, _ = pair('labplus_owl_xcard')
     host_env = host.__class__.uart_thread.__globals__
+    ticks = iter(range(0, 1000000000, 50))
+    host_env['time'].ticks_ms = lambda: next(ticks)
     camera_env = camera.__class__.uart_handle.__globals__
     camera_env['UNSUPPORTED_MODE_IDS'] = (2, 8, 10, 16, 20)
     camera_env['time'].ticks_ms = lambda: 0
@@ -60,7 +62,7 @@ class AdapterTests(unittest.TestCase):
                            isinstance(target, ast.Attribute) and target.attr == 'classes'
                            for target in node.targets))
         self.assertEqual(len(labels), len(classes))
-        self.assertEqual(classes[12], 'horse')
+        self.assertEqual(classes, labels)
         self.assertEqual(labels[12], '马')
 
     def test_capability_probe_and_unverified_camera_rejected(self):
@@ -117,6 +119,98 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(seen[-1]['sample_num'], 20)
         host.self_learning_classifier_init(total_photos=30)
         self.assertEqual(seen[-1]['sample_num'], 30)
+
+    def test_classifier_class_count_is_sent_for_both_workspaces(self):
+        mod, host, _, env, tx, _ = setup_pair()
+        seen = []
+        class Model:
+            def __init__(self, **kw): seen.append(kw)
+            def __del__(self): pass
+        env['Self_learning_classifier'] = Model
+        for workspace in (mod.ONLINE, mod.OFFLINE):
+            for count in (2, 3, 255):
+                host.self_learning_classifier_init(class_num=count, workspace=workspace)
+                frame = next(f for f in reversed(tx.frames) if f[2:5] == b'\x01\x06\x01')
+                self.assertEqual(frame[5], count)
+                self.assertEqual(frame[11], workspace)
+                self.assertEqual(seen[-1]['class_num'], count)
+                self.assertEqual(frame[-1], sum(frame[:-1]) & 255)
+        for bad in (1, 0, 256, -1, True, 2.0, '2'):
+            before = len(tx.frames)
+            with self.assertRaises(ValueError):
+                host.self_learning_classifier_init(class_num=bad)
+            self.assertEqual(len(tx.frames), before)
+
+    def test_generic_classifier_switch_preserves_last_workspace_and_count(self):
+        mod, host, _, env, tx, _ = setup_pair()
+        seen = []
+        class Model:
+            def __init__(self, **kw): seen.append(kw)
+            def __del__(self): pass
+        env['Self_learning_classifier'] = Model
+        before = len(tx.frames)
+        with self.assertRaisesRegex(RuntimeError, 'explicit workspace'):
+            host.switcher_mode(6)
+        self.assertEqual(len(tx.frames), before)
+
+        for workspace, count, expected in (
+                (mod.OFFLINE, 3, '/flash/xcard_slc_offline.classifier'),
+                (mod.ONLINE, 4, '/flash/xcard_slc_creative.classifier')):
+            host.self_learning_classifier_init(class_num=count, workspace=workspace)
+            host.switcher_mode(6)
+            frame = next(f for f in reversed(tx.frames) if f[2:5] == b'\x01\x06\x01')
+            self.assertEqual((frame[5], frame[10], frame[11]), (count, 0xc7, workspace))
+            self.assertEqual(seen[-1]['storage_path'], expected)
+
+        host.xcard_protocol_supported = False
+        before = len(tx.frames)
+        with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+            host.switcher_mode(6)
+        self.assertEqual(len(tx.frames), before)
+
+    def test_generic_color_switch_preserves_selected_workspace(self):
+        mod, host, _, env, tx, _ = setup_pair()
+        seen = []
+        class Model:
+            def __init__(self, **kwargs): seen.append(kwargs)
+            def __del__(self): pass
+        env['Color'] = Model
+        before = len(tx.frames)
+        with self.assertRaisesRegex(RuntimeError, 'call color_init'):
+            host.switcher_mode(7)
+        self.assertEqual(len(tx.frames), before)
+
+        for workspace, expected, read_only in (
+                (mod.OFFLINE, '/flash/xcard_color_offline.txt', True),
+                (mod.ONLINE, '/flash/xcard_color_creative.txt', False)):
+            host.color_init(workspace=workspace)
+            host.switcher_mode(7)
+            frame = next(f for f in reversed(tx.frames) if f[2:5] == b'\x01\x07\x01')
+            self.assertEqual((frame[10], frame[11]), (0xc7, workspace))
+            self.assertEqual(frame[-1], sum(frame[:-1]) & 255)
+            self.assertEqual((seen[-1]['record_path'], seen[-1]['read_only']),
+                             (expected, read_only))
+
+        host.xcard_protocol_supported = False
+        before = len(tx.frames)
+        with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+            host.switcher_mode(7)
+        self.assertEqual(len(tx.frames), before)
+
+    def test_failed_color_initialization_does_not_replace_workspace(self):
+        mod, host, _, env, tx, _ = setup_pair()
+        class Model:
+            def __init__(self, **kwargs): pass
+            def __del__(self): pass
+        env['Color'] = Model
+        host.color_init(workspace=mod.OFFLINE)
+        def fail(**kwargs):
+            raise RuntimeError('failed to load color')
+        env['Color'] = fail
+        with self.assertRaises(RuntimeError):
+            host.color_init(workspace=mod.ONLINE)
+        self.assertEqual(host._color_workspace, mod.OFFLINE)
+
     def test_real_initializers_send_workspace_to_camera(self):
         mod, host, camera, env, tx, _ = setup_pair()
         seen = []
@@ -151,6 +245,45 @@ class AdapterTests(unittest.TestCase):
         host._clear_result()
         self.assertIsNone(host.fcr.status)
         self.assertIsNone(host.fcr.id)
+
+    def test_face_database_selection_is_sent_to_camera(self):
+        mod, host, _, env, tx, _ = setup_pair()
+        seen = []
+        class Model:
+            def __init__(self, **kwargs): seen.append(kwargs)
+            def __del__(self): pass
+        env['Face_recognization'] = Model
+        host.face_source_supported = True
+        for source in (mod.FACE_DATA_USER, mod.FACE_DATA_BUILTIN):
+            host.face_recognize_init(workspace=mod.OFFLINE, face_source=source)
+            self.assertEqual(seen[-1]['face_source'], source)
+            frame = next(f for f in reversed(tx.frames) if f[2:5] == b'\x01\x05\x01')
+            self.assertEqual((frame[11], frame[12]), (mod.OFFLINE, source))
+            self.assertEqual(sum(frame[:-1]) & 255, frame[-1])
+
+    def test_face_sources_match_k210_workspace_and_response(self):
+        for workspace_name in ('OFFLINE', 'ONLINE'):
+            for source_name in ('FACE_DATA_USER', 'FACE_DATA_BUILTIN'):
+                with self.subTest(workspace=workspace_name, source=source_name):
+                    mod, host, camera, env, tx, _ = setup_pair()
+                    selected = []
+                    class Model:
+                        def __init__(self, **kwargs): selected.append(kwargs)
+                        def __del__(self): pass
+                    env['Face_recognization'] = Model
+                    host.xcard_protocol_supported = host._probe_xcard_protocol()
+                    workspace, source = getattr(mod, workspace_name), getattr(mod, source_name)
+                    host.face_recognize_init(workspace=workspace, face_source=source)
+                    self.assertEqual(selected[-1]['face_source'], source)
+                    suffix = 'offline' if workspace == mod.OFFLINE else 'creative'
+                    self.assertEqual(selected[-1]['record_path'], '/flash/xcard_face_' + suffix + '.txt')
+                    frame = next(f for f in reversed(tx.frames) if f[2:5] == b'\x01\x05\x01')
+                    self.assertEqual(frame[10:13], bytes((0xc7, workspace, source)))
+                    camera.AI_Uart_CMD(1, 5, 3, [2, 1, 88, source])
+                    packet = host._read_uart_packet(control=True)
+                    host._apply_uart_packet(packet)
+                    self.assertEqual((host.fcr.status, host.fcr.id, host.fcr.max_score, host.fcr.source),
+                                     (mod.FACE_REGISTERED, 1, .88, source))
 
     def test_classifier_save_event_and_bad_workspace(self):
         mod, host, _, _, _, _ = setup_pair()
@@ -230,8 +363,9 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(tx.frames[-1][3:7], bytes((1, 0xFA, 4, 0)))
         with self.assertRaises(ValueError):
             host.factory_light(2)
-        with self.assertRaisesRegex(RuntimeError, 'factory_init'):
-            host.mode = 1
+        host.mode = 1
+        host.connected = False
+        with self.assertRaisesRegex(RuntimeError, 'not connected'):
             host.sn_read()
 
     def test_fruit_builtin_uses_fixed_model_address(self):

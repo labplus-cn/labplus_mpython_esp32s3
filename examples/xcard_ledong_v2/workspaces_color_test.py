@@ -1,7 +1,8 @@
-"""乐动掌控 2.0：用红、绿、蓝颜色验证摄像头两套数据隔离。
+"""乐动掌控 2.0：检查在线录入与离线只读颜色数据。
 
 在运行前核对 TX/RX 接线，并将 xcard_camera.py 放入掌控板文件系统。
 根据实际接线修改 TX_PIN 和 RX_PIN；此处沿用项目中的 P1/P0 示例。
+离线内置阈值尚未提供，部署后才可执行离线检查。
 """
 from machine import Pin
 import time
@@ -64,21 +65,34 @@ if not camera.xcard_protocol_supported:
 try:
     action = input('输入 1 完整测试；输入 2 仅检查重启后保存的数据：')
     if action == '1':
-        print('第一步：在线编程录入红色，离线作品录入绿色。')
+        print('第一步：在线编程录入红色。')
         record_color(camera, ONLINE, '红色')
-        record_color(camera, OFFLINE, '绿色')
-        print('第二步：验证两套数据。')
+        print('第二步：验证在线数据，并记录离线内置绿色的识别 ID。')
         check(camera, ONLINE, '红色', '绿色')
-        check(camera, OFFLINE, '绿色', '红色')
+        camera.color_init(workspace=OFFLINE)
+        if not camera.mode_init_confirmed:
+            raise RuntimeError(camera.last_error or '离线内置颜色数据未部署或初始化失败')
+        before = read_color(camera, '产品内置的绿色')
+        if before is None:
+            raise RuntimeError('未识别到内置绿色，请检查数据和光线')
+        camera.stop()
         print('第三步：仅在在线编程重新录入蓝色。')
         record_color(camera, ONLINE, '蓝色')
         check(camera, ONLINE, '蓝色', '红色')
-        check(camera, OFFLINE, '绿色', '蓝色')
+        camera.color_init(workspace=OFFLINE)
+        if not camera.mode_init_confirmed:
+            raise RuntimeError(camera.last_error or '离线颜色模式初始化失败')
+        if read_color(camera, '产品内置的绿色') != before:
+            raise RuntimeError('离线内置颜色的识别结果变化，请检查光线和数据')
+        camera.stop()
         print('切换与覆盖检查完成。重启后运行本程序并输入 2 检查持久化。')
     elif action == '2':
         check(camera, ONLINE, '蓝色', '绿色')
-        check(camera, OFFLINE, '绿色', '蓝色')
-        print('重启后数据隔离检查完成。')
+        camera.color_init(workspace=OFFLINE)
+        if not camera.mode_init_confirmed:
+            raise RuntimeError(camera.last_error or '离线内置颜色数据未部署或初始化失败')
+        print('请对照重启前记录的离线绿色 ID:', read_color(camera, '产品内置的绿色'))
+        camera.stop()
     else:
         raise ValueError('请输入 1 或 2')
 finally:

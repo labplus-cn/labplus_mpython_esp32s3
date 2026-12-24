@@ -2,9 +2,12 @@ from mpython import *
 import time
 from xcard_camera import XCardCamera, ONLINE, OFFLINE
 
-WORKSPACE = ONLINE        # 改为 OFFLINE 测试离线作品数据
-RECORD_COLORS = False     # True 会覆盖所选场景已有颜色
-COLOR_COUNT = 1           # 单轮录入 1～3 种颜色
+WORKSPACE = ONLINE        # OFFLINE 内置数据尚未提供
+RECORD_COLORS = False     # True 会覆盖在线颜色数据
+COLOR_COUNT = 3           # 单轮录入 1～3 种颜色
+
+if WORKSPACE == OFFLINE and RECORD_COLORS:
+    raise ValueError('离线内置颜色数据只读')
 
 camera = XCardCamera(tx=Pin.P1, rx=Pin.P0)
 if not camera.connected:

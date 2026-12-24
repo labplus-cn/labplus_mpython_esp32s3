@@ -76,4 +76,4 @@ finally:
 
 此示例在请求预览后立即退出；如需观察预览，请在 `camera.factory_sensor()` 后按实际测试流程等待。示例不写入 SN；需要写入时，在工厂模式中调用 `camera.factory_write_sn('SN-001')`，并使用实际设备的 SN。
 
-`camera.sn_read()` 和别名 `camera.factory_read_sn()` 可在连接成功后读取 SN，无须进入工厂模式。普通模式下的读取示例、空 SN 和超时说明见 [读取摄像头 SN](README.md#读取摄像头-sn)。
+`camera.sn_read()` 和别名 `camera.factory_read_sn()` 可在连接成功后读取 SN，无须进入工厂模式。普通模式读取见 [SN 读取示例](factory/sn_read.py)；未写入 SN 时返回空字符串，旧版摄像头固件不支持普通模式读取时会超时。摄像头采集或训练期间可能不能及时处理请求，可在操作结束后重试。

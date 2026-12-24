@@ -3,14 +3,14 @@ import time
 from xcard_camera import (
     XCardCamera, ONLINE, OFFLINE,
     FACE_NO_FACE, FACE_UNREGISTERED, FACE_REGISTERED,
-    FACE_DATA_USER, FACE_DATA_BUILTIN, FACE_DATA_BOTH
+    FACE_DATA_USER, FACE_DATA_BUILTIN
 )
 
 # 三个空间的选择示例：
 # 1) 离线用户库：OFFLINE + USER；录入只覆盖离线用户库。
 # 2) 离线内置库：OFFLINE + BUILTIN；只读，不调用 add_face()。
 # 3) 在线用户库：ONLINE + USER；自由创作和数据检测共用此库。
-# FACE_DATA_BOTH 只用于 ONLINE 的可选合并查询；add_face() 仍只写在线用户库。
+# 每次识别只查询所选库；add_face() 只写当前工作区用户库。
 WORKSPACE = OFFLINE
 FACE_SOURCE = FACE_DATA_USER
 REGISTER_FACES = True  # 用户库配置时重新录入；切换到 BUILTIN 后设为 False

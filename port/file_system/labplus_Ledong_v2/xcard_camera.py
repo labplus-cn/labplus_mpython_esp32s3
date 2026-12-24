@@ -14,7 +14,6 @@ FACE_UNREGISTERED = 1
 FACE_REGISTERED = 2
 FACE_DATA_USER = 0
 FACE_DATA_BUILTIN = 1
-FACE_DATA_BOTH = 2
 _WORKSPACE_MARKER = 0xC7
 
 
@@ -26,8 +25,8 @@ def _check_workspace(workspace):
 
 def _check_face_source(face_source):
     if type(face_source) is not int or face_source not in (
-            FACE_DATA_USER, FACE_DATA_BUILTIN, FACE_DATA_BOTH):
-        raise ValueError('face_source must be FACE_DATA_USER, FACE_DATA_BUILTIN or FACE_DATA_BOTH')
+            FACE_DATA_USER, FACE_DATA_BUILTIN):
+        raise ValueError('face_source must be FACE_DATA_USER or FACE_DATA_BUILTIN')
     return face_source
 
 
@@ -65,7 +64,7 @@ class _WorkspaceClassifier(_base.Self_learning_classfier):
 
 
 class _WorkspaceColor(_base.Color_recognization):
-    def add_color(self, num):
+    def add_color(self, num=3):
         if type(num) is not int or not 1 <= num <= 3:
             raise ValueError('num must be between 1 and 3')
         return super().add_color(num)
@@ -149,14 +148,12 @@ class XCardCamera(_base.SmartCamera):
         self._require_factory_mode()
         raise RuntimeError('RGB LED unavailable on XCard camera')
 
-    def _workspace_uart(self, mode, workspace):
-        return _WorkspaceUART(self._mode_uart(), mode, workspace)
+    def _workspace_uart(self, mode, workspace, face_source=None):
+        return _WorkspaceUART(self._mode_uart(), mode, workspace, face_source)
 
     def _face_workspace_init(self, count, accuracy, choice, workspace, face_source):
         self._require_xcard_protocol()
         face_source = _check_face_source(face_source)
-        if workspace == OFFLINE and face_source == FACE_DATA_BOTH:
-            raise ValueError('offline face recognition must select one data source')
         if face_source != FACE_DATA_USER and not getattr(self, 'face_source_supported', False):
             raise RuntimeError('camera face data-source protocol not confirmed; update camera firmware')
         model = _WorkspaceFaceRecognition(
@@ -170,8 +167,6 @@ class XCardCamera(_base.SmartCamera):
                             workspace=ONLINE, face_source=FACE_DATA_USER):
         _check_workspace(workspace)
         _check_face_source(face_source)
-        if workspace == OFFLINE and face_source == FACE_DATA_BOTH:
-            raise ValueError('offline face recognition must select FACE_DATA_USER or FACE_DATA_BUILTIN')
         self._require_xcard_protocol()
         if not isinstance(face_num, int) or not 1 <= face_num <= 2:
             raise ValueError('face_num must be 1 or 2')
@@ -183,6 +178,25 @@ class XCardCamera(_base.SmartCamera):
                                            (face_num, accuracy, choice, workspace, face_source))
 
     def _prepare_mode_init(self, mode, choice):
+        if mode == 7:
+            workspace = getattr(self, '_color_workspace', None)
+            if workspace is None:
+                raise RuntimeError('call color_init before switching to color mode')
+            if type(choice) is not int or not 0 <= choice <= 255:
+                raise ValueError('camera choice must be a byte')
+            self._require_xcard_protocol()
+            _check_workspace(workspace)
+            return '_color_workspace_init', (choice, workspace)
+        if mode == 6:
+            parameters = getattr(self, '_classifier_workspace_parameters', None)
+            if parameters is None:
+                raise RuntimeError('initialize classifier with an explicit workspace first')
+            if type(choice) is not int or not 0 <= choice <= 255:
+                raise ValueError('camera choice must be a byte')
+            self._require_xcard_protocol()
+            count, samples, threshold, workspace = parameters
+            _check_workspace(workspace)
+            return '_classifier_workspace_init', (count, samples, threshold, choice, workspace)
         if mode == 5:
             count, accuracy, workspace, face_source = getattr(
                 self, '_face_parameters', (2, 80, ONLINE, FACE_DATA_USER))
@@ -192,8 +206,6 @@ class XCardCamera(_base.SmartCamera):
                 raise ValueError('accuracy must be between 0 and 100')
             _check_workspace(workspace)
             _check_face_source(face_source)
-            if workspace == OFFLINE and face_source == FACE_DATA_BOTH:
-                raise ValueError('offline face recognition must select FACE_DATA_USER or FACE_DATA_BUILTIN')
             return '_face_workspace_init', (count, accuracy, choice, workspace, face_source)
         return super()._prepare_mode_init(mode, choice)
 
@@ -206,7 +218,9 @@ class XCardCamera(_base.SmartCamera):
     def color_init(self, choice=1, workspace=ONLINE):
         _check_workspace(workspace)
         self._require_xcard_protocol()
-        return self._switch_to_initializer(7, '_color_workspace_init', (choice, workspace))
+        result = self._switch_to_initializer(7, '_color_workspace_init', (choice, workspace))
+        self._color_workspace = workspace
+        return result
 
     def qrcode_init(self, choice=1, workspace=ONLINE):
         raise RuntimeError('QR code mode is not supported by XCard camera firmware')
@@ -224,8 +238,8 @@ class XCardCamera(_base.SmartCamera):
                                       total_photos=None, training_photos=None):
         _check_workspace(workspace)
         self._require_xcard_protocol()
-        if type(class_num) is not int or class_num != 2:
-            raise ValueError('only two classes are supported')
+        if type(class_num) is not int or not 2 <= class_num <= 255:
+            raise ValueError('class_num must be an integer from 2 to 255')
         if total_photos is not None:
             if training_photos is not None and training_photos != total_photos:
                 raise ValueError('training_photos and total_photos disagree')
@@ -238,8 +252,10 @@ class XCardCamera(_base.SmartCamera):
         if type(sample_num) is not int or sample_num not in (20, 30, 40):
             raise ValueError('sample_num must be 20, 30 or 40')
         self._validate_slc_threshold(threshold)
-        return self._switch_to_initializer(6, '_classifier_workspace_init',
-                                           (class_num, sample_num, threshold, choice, workspace))
+        result = self._switch_to_initializer(6, '_classifier_workspace_init',
+                                             (class_num, sample_num, threshold, choice, workspace))
+        self._classifier_workspace_parameters = (class_num, sample_num, threshold, workspace)
+        return result
 
     def fruit_init(self, choice=1, width=192, height=192):
         if (type(width) is not int or type(height) is not int
@@ -263,8 +279,7 @@ class XCardCamera(_base.SmartCamera):
             if status == FACE_REGISTERED and source not in (FACE_DATA_USER, FACE_DATA_BUILTIN):
                 self._clear_result()
                 return
-            self.fcr.source = (source if status == FACE_REGISTERED
-                               and self.fcr.face_source == FACE_DATA_BOTH else None)
+            self.fcr.source = source if status == FACE_REGISTERED else None
             return
         if (not self.lock and packet is not None and len(packet) >= 12
                 and packet[2] == 1 and self.mode == 6

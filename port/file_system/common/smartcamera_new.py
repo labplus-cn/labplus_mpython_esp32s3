@@ -649,10 +649,21 @@ class SmartCamera:
                 raise RuntimeError('camera SN read timed out')
             return self.tf_sn
 
-        token = (getattr(self, '_sn_query_token', time.ticks_ms()) + 1) & 0xffffff
-        self._sn_query_token = token
+        self.tf_sn = self._read_camera_identifier(0xF8, 'SN')
+        return self.tf_sn
+
+    @_control_operation
+    def mac_read(self):
+        """Read the camera's UID-derived MAC in any operating mode."""
+        if not self.connected:
+            raise RuntimeError('camera is not connected')
+        return self._read_camera_identifier(0xF7, 'MAC')
+
+    def _read_camera_identifier(self, command, label):
+        token = (getattr(self, '_identifier_query_token', time.ticks_ms()) + 1) & 0xffffff
+        self._identifier_query_token = token
         token_bytes = [token & 0xff, (token >> 8) & 0xff, (token >> 16) & 0xff]
-        AI_Uart_CMD(self.uart, 0x01, 0x01, 0xF8, token_bytes)
+        AI_Uart_CMD(self.uart, 0x01, 0x01, command, token_bytes)
         started = time.ticks_ms()
         while time.ticks_diff(time.ticks_ms(), started) < SN_READ_TIMEOUT_MS:
             # Bound each batch so a stream of recognition results cannot starve
@@ -662,18 +673,17 @@ class SmartCamera:
                 if packet is None:
                     break
                 if (len(packet) >= 22 and packet[2] == 0x03 and packet[3] == 0x01
-                        and packet[4] == 0xF8):
+                        and packet[4] == command):
                     if list(packet[5:8]) != token_bytes:
                         continue
                     try:
                         payload = bytes(packet[21:-1]).decode('utf-8', 'strict')
                     except UnicodeError:
-                        raise RuntimeError('invalid camera SN response')
+                        raise RuntimeError('invalid camera ' + label + ' response')
                     if packet[8] == 0:
-                        raise RuntimeError('camera SN read failed: ' + payload)
+                        raise RuntimeError('camera ' + label + ' read failed: ' + payload)
                     if packet[8] != 1:
-                        raise RuntimeError('invalid camera SN response')
-                    self.tf_sn = payload
+                        raise RuntimeError('invalid camera ' + label + ' response')
                     return payload
                 self._uart_guard.acquire()
                 try:
@@ -685,7 +695,7 @@ class SmartCamera:
                 finally:
                     self._uart_guard.release()
             time.sleep_ms(20)
-        raise RuntimeError('camera SN read timed out; update camera firmware or retry')
+        raise RuntimeError('camera ' + label + ' read timed out; update camera firmware or retry')
 
     factory_read_sn = sn_read
 
